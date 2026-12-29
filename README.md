@@ -28,12 +28,12 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 - **Bukti transfer:** opsional, JPEG/PNG/WebP maksimal 1 MB, signature gambar diverifikasi. File tersimpan di `data/uploads/`, tidak bisa diunduh publik; hanya owner atau pemilik chat dengan token dapat membukanya. Pengguna dapat menghapus chat, pesanan, dan lampiran terkait.
 - **Pengunduh:** `.play <tautan>`, `.mp3 <tautan>`, dan `.tt <tautan>` di WhatsApp; Telegram punya `/play`, `/mp3`, `/tt`. Layanan NaZe opsional dicoba lebih dulu, lalu pengunduh lokal perlu `yt-dlp` (MP3/video butuh `ffmpeg`). Sumber YouTube/TikTok/X; hanya unduh konten yang berhak kamu simpan. Batas proses 80 MB, tapi trial 2 GB RAM sebaiknya uji satu item kecil saja.
 - **AI umum:** `.ai` di WhatsApp dan agen Telegram memakai slot provider yang tersedia, urutannya Gemini → Groq → OpenRouter. Isi satu provider saja juga cukup. Key kosong dilewati; slot aktif yang kosong diganti slot terisi pertama untuk provider itu. `.aim` dan `.aic` khusus memakai DKEY, terpisah dari tiga provider tersebut. Tidak ada perpindahan key otomatis untuk menghindari kuota: respons 429 menghentikan permintaan, sedangkan provider lain dicoba otomatis hanya untuk gangguan jaringan/HTTP 5xx. Pelanggan tidak melihat nama provider atau key.
-- **Owner-only key management:** di chat pribadi nomor owner, `.o` atau `.aw` menampilkan panel; `.list key` menunjukkan status/versi tersamarkan, bukan key penuh. Provider: `1=Gemini`, `2=Groq`, `3=OpenRouter`; slot key 1–5. Set key hanya langsung ke `.env` privat atau environment panel, jangan pernah kirim key via WhatsApp. `.usekey-1-2` memilih slot yang sudah dikonfigurasi, `.useprovider-1` memilih backend Gemini, dan `.useprovider-auto` mengaktifkan pemilihan otomatis. Perintah key melalui chat ditolak dan tidak menyimpan secret. Key tidak dicetak di balasan atau log. Pergantian key tidak otomatis untuk menghindari batas kuota.
+- **Owner-only key management:** di chat pribadi nomor owner, `.o` atau `.aw` menampilkan panel; `.list key` menunjukkan status/versi tersamarkan, bukan key penuh. Provider: `1=Gemini`, `2=Groq`, `3=OpenRouter`; slot key 1–3. Set key hanya langsung ke `.env` privat atau environment panel, jangan pernah kirim key via WhatsApp. `.usekey-1-2` memilih slot yang sudah dikonfigurasi, `.useprovider-1` memilih backend Gemini, dan `.useprovider-auto` mengaktifkan pemilihan otomatis. Perintah key melalui chat ditolak dan tidak menyimpan secret. Key tidak dicetak di balasan atau log. Pergantian key tidak otomatis untuk menghindari batas kuota.
 - **Halaman dan API owner:** password owner, cookie HTTP-only, CSRF guard untuk mutasi, rate limit, dan pairing code sementara yang hanya bisa dilihat lewat inbox owner.
 
 ## Belum aktif, jangan dianggap sudah dijual sebagai fitur langsung
 
-- Paket rencana: Free = 20 unduhan + Gemini; Pro = 50 unduhan + Gemini/OpenRouter pilihan, harga belum ditetapkan. Kuota per pelanggan, pemilihan paket, pembayaran/aktivasi otomatis, dan isolasi multi-pelanggan belum dibuat.
+- Paket draft terbaru ada di [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt): Free 20, Standard 60, Pro 120, Ultra tanpa kuota internal; sesi AI 1/2/4/7 jam. Ini spesifikasi saja, belum ada alur `/start` publik, QR pembayaran, kuota per pelanggan, provisioning, atau isolasi multi-pelanggan.
 - Target kapasitas DKEY 1 user atau 10+ user dengan jarak 30 detik belum menjadi aturan runtime yang diuji.
 - Kode demo `RB-DEMO-` dan onboarding setelah persetujuan owner (nomor WhatsApp format internasional `+62…` dan nama bot) belum menghasilkan aktivasi otomatis. Owner harus melanjutkan setup secara manual.
 - API key belum otomatis disediakan. AI umum baru berjalan setelah owner menyiapkan setidaknya satu provider key yang valid; DKEY hanya melayani `.aim`/`.aic`.
@@ -41,13 +41,13 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 
 ## Slot provider dan update key
 
-Template semua variable ada di [`.env.example`](.env.example). Untuk server Pterodactyl, salin nama variable itu ke Startup / Environment Variables; untuk VPS lokal, salin `.env.example` menjadi `.env`. Nilai key tetap kosong pada GitHub. Gemini punya `AI_GEMINI_BASE_URL` (default URL resmi) dan slot `AI_GEMINI_KEY_1` sampai `_5`; isi base URL hanya jika memang memakai gateway HTTPS tepercaya. Nama slot:
+Template semua variable ada di [`.env.example`](.env.example). Untuk server Pterodactyl, salin nama variable itu ke Startup / Environment Variables; untuk VPS lokal, salin `.env.example` menjadi `.env`. Nilai key tetap kosong pada GitHub. Gemini, Groq, dan OpenRouter masing-masing punya base URL per slot 1–3 dengan default endpoint resmi, serta tiga key slot. Gateway kustom harus HTTPS publik. Nama slot:
 
-- Gemini: `AI_GEMINI_KEY_1` sampai `AI_GEMINI_KEY_5`
-- Groq: `AI_GROQ_KEY_1` sampai `AI_GROQ_KEY_5`
-- OpenRouter: `AI_OPENROUTER_KEY_1` sampai `AI_OPENROUTER_KEY_5`
+- Gemini: `AI_GEMINI_BASE_URL_1`–`_3` dan `AI_GEMINI_KEY_1`–`_3`
+- Groq: `AI_GROQ_BASE_URL_1`–`_3` dan `AI_GROQ_KEY_1`–`_3`
+- OpenRouter: `AI_OPENROUTER_BASE_URL_1`–`_3` dan `AI_OPENROUTER_KEY_1`–`_3`
 
-Set `DEFAULT_AI_PROVIDER=auto`. Boleh isi Gemini saja, Groq saja, OpenRouter saja, atau gabungan. Slot 2–5 langsung dapat dipakai; slot kosong dilewati. Setelah menambah/mengganti key di panel server, simpan lalu restart server. Pilih slot aktif di WhatsApp owner dengan `.usekey-1-2` (angka pertama 1=Gemini, 2=Groq, 3=OpenRouter; angka kedua slot 1–5) atau Telegram `/usekey-1-2`. `.keys` / `.list key` menunjukkan status slot dan, di WhatsApp, bentuk key yang disamarkan, tidak pernah key penuh. Jangan masukkan key ke website, chat, atau GitHub. Provider 429 tidak otomatis dialihkan ke akun/key lain.
+Set `DEFAULT_AI_PROVIDER=auto`. Boleh isi Gemini saja, Groq saja, OpenRouter saja, atau gabungan. Slot 2–3 langsung dapat dipakai; slot kosong dilewati. Setelah menambah/mengganti key di panel server, simpan lalu restart server. Pilih slot aktif di WhatsApp owner dengan `.usekey-1-2` (angka pertama 1=Gemini, 2=Groq, 3=OpenRouter; angka kedua slot 1–3) atau Telegram `/usekey-1-2`. `.keys` / `.list key` menunjukkan status slot dan, di WhatsApp, bentuk key yang disamarkan, tidak pernah key penuh. Jangan masukkan key ke website, chat, atau GitHub. Provider 429 tidak otomatis dialihkan ke akun/key lain.
 
 Untuk Telegram pada Pterodactyl, masukkan `TELEGRAM_BOT_TOKEN`, `OWNER_CHAT_ID` (angka chat ID owner), dan `TELEGRAM_MODE=polling` ke Startup/Environment Variables; `npm start` akan menjalankan agen lewat long polling tanpa domain Telegram. Untuk webhook Vercel, pilih `TELEGRAM_MODE=webhook`, isi `TELEGRAM_WEBHOOK_SECRET`, daftarkan URL `https://<domain>/api/telegram/webhook`; route monitor 6-jam perlu `MONITOR_URL` dan `CRON_SECRET`. Jangan aktifkan polling dan webhook bersamaan pada satu token. Baileys WhatsApp **tidak berjalan sebagai proses persisten di Vercel**; untuk semua fitur gunakan Pterodactyl/Node host persisten.
 
@@ -66,3 +66,8 @@ Baileys adalah library tidak resmi yang memakai sesi WhatsApp Web; perubahan Wha
 ## Data & privasi
 
 Chat, pesanan, dan gambar disimpan di disk server tanpa enkripsi aplikasi. Token browser disimpan di localStorage dan hanya memberi akses ke chat tersebut; owner memakai password dan cookie HTTP-only. Data tetap ada sampai dihapus manual. Jangan kirim data sensitif. Untuk layanan publik sungguhan, tambahkan kebijakan retensi/penghapusan, database backup aman, HTTPS, proteksi abuse, dan pembatasan/retensi log.
+
+
+## Draft paket Telegram
+
+File [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt) berisi template editable URL/key slot 1–3 untuk Gemini, Groq, OpenRouter, paket, rumus biaya, dan urutan onboarding. QR serta harga yang belum disepakati tetap placeholder. Bot token pelanggan tidak boleh dikirim lewat chat; ON/OFF/RESTART baru layak diaktifkan setelah ada backend proses multi-tenant yang benar-benar mengelola dan melaporkan proses.

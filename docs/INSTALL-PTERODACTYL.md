@@ -32,7 +32,7 @@ Untuk memulai, isi:
 - `OWNER_NUMBER` dan `PAIRING_NUMBER`: nomor WhatsApp owner, digit internasional tanpa `+`.
 - `BOT_NAME=Nila Store` dan `BOT_PREFIX=.`.
 - `TELEGRAM_MODE=polling`, `TELEGRAM_BOT_TOKEN`, `OWNER_CHAT_ID`: token Telegram dan angka chat ID pribadi owner.
-- Opsional AI: `AI_GEMINI_BASE_URL=https://generativelanguage.googleapis.com/v1beta` dan key di `AI_GEMINI_KEY_1` sampai `_5`. Default base URL cukup untuk Gemini resmi. Isi hanya slot yang dipakai. Groq/OpenRouter juga punya slot `_1` sampai `_5`.
+- Opsional AI: `AI_GEMINI_BASE_URL_1`–`_3` dan `AI_GEMINI_KEY_1`–`_3`. Gemini, Groq, dan OpenRouter masing-masing punya tiga base URL dan tiga key slot, dengan base URL resmi sebagai default. Isi key hanya pada slot yang dipakai.
 - Opsional downloader eksternal: `NAZE_API_KEY`. Kosongkan bila tidak ada.
 
 `npm start` menjalankan website, WhatsApp, dan bila Telegram variables tersedia, Telegram polling. Polling tidak memerlukan domain. Website pelanggan perlu domain + HTTPS/reverse proxy; `PORT` harus cocok dengan allocation panel.
@@ -45,7 +45,7 @@ Untuk memulai, isi:
 
 ## 5. Mengganti key nanti
 
-Edit nilai `AI_GEMINI_KEY_1` (atau slot lain) di Startup / Environment Variables panel, simpan, lalu restart server. Key baru menggantikan nilai slot tersebut. Pilih slot aktif tanpa mengubah secret: WhatsApp `.usekey-1-2`, Telegram `/usekey-1-2` (`1=Gemini`, `2=Groq`, `3=OpenRouter`; angka terakhir slot 1–5). `.list key` atau `/keys` hanya menampilkan status/key tersamarkan. Jangan tempelkan nilai key di chat, GitHub Issues, README, atau screenshot. Untuk perubahan source, commit ke GitHub lalu unggah source baru; jangan mengganti folder `data/`.
+Edit nilai `AI_GEMINI_KEY_1` (atau slot lain) di Startup / Environment Variables panel, simpan, lalu restart server. Key baru menggantikan nilai slot tersebut. Pilih slot aktif tanpa mengubah secret: WhatsApp `.usekey-1-2`, Telegram `/usekey-1-2` (`1=Gemini`, `2=Groq`, `3=OpenRouter`; angka terakhir slot 1–3). `.list key` atau `/keys` hanya menampilkan status/key tersamarkan. Jangan tempelkan nilai key di chat, GitHub Issues, README, atau screenshot. Untuk perubahan source, commit ke GitHub lalu unggah source baru; jangan mengganti folder `data/`.
 
 ## 6. Downloader
 

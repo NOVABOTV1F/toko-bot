@@ -22,6 +22,7 @@ test('owner key format validation does not echo submitted secrets', () => {
   assert.match(error, /prefix/); assert.doesNotMatch(error, new RegExp(fakeDkey));
   const invalid = validateAIKey('9', 1, fakeGemini);
   assert.match(invalid, /Provider/); assert.doesNotMatch(invalid, new RegExp(fakeGemini));
+  assert.match(validateAIKey('1', 4, fakeGemini), /slot 1–3/);
 });
 
 test('owner AI key slots persist privately, show only masks, and use explicit selection', async () => {
@@ -38,6 +39,7 @@ test('owner AI key slots persist privately, show only masks, and use explicit se
     assert.match(body, /AI_GEMINI_KEY_2=fake_gemini_secret/);
     assert.match(body, /AI_GEMINI_ACTIVE_SLOT=2/);
     const slots = listAIKeySlots();
+    assert.equal(slots[0].slots.length, 3);
     assert.equal(slots[0].slots[1].active, true);
     assert.equal(slots[0].slots[1].configured, true);
     assert.notEqual(slots[0].slots[1].masked, fakeGemini);

@@ -1,0 +1,135 @@
+NILA STORE - TEMPLATE KONFIGURASI DAN ALUR PESANAN
+Status: DRAFT, belum terhubung ke pembayaran atau panel proses pelanggan.
+
+PENTING
+- Isi harga, masa aktif, dan URL QR di bagian DRAFT BISNIS.
+- Jangan isi token bot Telegram, API key, password, atau secret ke file ini.
+- Secret hanya dimasukkan ke Environment Variables panel server yang privat.
+- Jangan upload .env berisi secret ke GitHub, kirim lewat chat, atau taruh di screenshot.
+- Base URL kustom harus HTTPS publik dan gateway yang memang kamu percaya.
+
+============================================================
+1) PROVIDER AI: 3 SLOT BASE URL + 3 SLOT KEY PER PROVIDER
+============================================================
+
+Gemini (default URL resmi):
+AI_GEMINI_BASE_URL_1=https://generativelanguage.googleapis.com/v1beta
+AI_GEMINI_BASE_URL_2=https://generativelanguage.googleapis.com/v1beta
+AI_GEMINI_BASE_URL_3=https://generativelanguage.googleapis.com/v1beta
+AI_GEMINI_KEY_1=
+AI_GEMINI_KEY_2=
+AI_GEMINI_KEY_3=
+AI_GEMINI_ACTIVE_SLOT=1
+
+Groq (default URL resmi):
+AI_GROQ_BASE_URL_1=https://api.groq.com/openai/v1
+AI_GROQ_BASE_URL_2=https://api.groq.com/openai/v1
+AI_GROQ_BASE_URL_3=https://api.groq.com/openai/v1
+AI_GROQ_KEY_1=
+AI_GROQ_KEY_2=
+AI_GROQ_KEY_3=
+AI_GROQ_ACTIVE_SLOT=1
+
+OpenRouter (default URL resmi):
+AI_OPENROUTER_BASE_URL_1=https://openrouter.ai/api/v1
+AI_OPENROUTER_BASE_URL_2=https://openrouter.ai/api/v1
+AI_OPENROUTER_BASE_URL_3=https://openrouter.ai/api/v1
+AI_OPENROUTER_KEY_1=
+AI_OPENROUTER_KEY_2=
+AI_OPENROUTER_KEY_3=
+AI_OPENROUTER_ACTIVE_SLOT=1
+
+Provider pilihan otomatis:
+DEFAULT_AI_PROVIDER=auto
+AI_MODEL_GEMINI=gemini-3.5-flash-lite
+AI_MODEL_GROQ=llama-3.3-70b-versatile
+AI_MODEL_OPENROUTER=openai/gpt-oss-120b:free
+
+Nomor provider untuk perintah .usekey-<provider>-<slot> atau /usekey-<provider>-<slot>:
+1 = Gemini, 2 = Groq, 3 = OpenRouter.
+Slot yang kosong tidak dihitung. Jangan mengisi slot dengan key palsu.
+Provider HTTP 429 tidak boleh memicu rotasi key untuk mengakali kuota.
+
+============================================================
+2) DRAFT PAKET DAN HARGA
+============================================================
+
+Pilih jenis bot: WhatsApp atau Telegram.
+Biaya layanan per pesanan (draft): Rp129
+
+Paket Free:
+- Add-on paket: Rp0
+- Kuota downloader: 20 kali
+- Durasi sesi AI: 1 jam
+- Biaya bot dasar: tetap perlu ditentukan apakah dikenakan atau gratis.
+
+Paket Standard:
+- Add-on paket: Rp3.000
+- Kuota downloader: 60 kali
+- Durasi sesi AI: 2 jam
+- Harga akhir = biaya bot dasar + Rp3.000 + Rp129
+
+Paket Pro:
+- Add-on paket: Rp6.000
+- Kuota downloader: 120 kali
+- Durasi sesi AI: 4 jam
+- Harga akhir = biaya bot dasar + Rp6.000 + Rp129
+
+Paket Ultra:
+- Kuota downloader: tanpa batas kuota internal, tetap tunduk pada batas hosting/provider dan aturan platform.
+- Provider AI dipilih pengguna dari slot yang tersedia dan aktif.
+- Durasi sesi AI: 7 jam
+- Harga add-on: BELUM DIISI. Jangan tampilkan tombol bayar sebelum harga ditetapkan.
+
+Biaya bot dasar / masa aktif layanan (cek dan isi sebelum penjualan):
+Harga bot WhatsApp: Rp__________
+Harga bot Telegram: Rp__________
+Masa aktif langganan bot: ______ hari
+Biaya layanan Rp129 berlaku: [ ] per pesanan  [ ] lainnya: __________
+Harga add-on Ultra: Rp__________
+Masa/aturan reset kuota downloader: ______________________________
+Aturan durasi AI 1/2/4/7 jam (durasi sesi atau reset berkala): ______________________________
+
+Rumus total:
+Total = biaya bot dasar + add-on paket + biaya layanan.
+Jika ada komponen harga kosong, tampilkan "harga belum disetel" dan jangan lanjut ke pembayaran.
+Contoh hitungan di atas adalah draft, bukan invoice atau permintaan transfer.
+
+============================================================
+3) DRAFT ALUR /start TELEGRAM
+============================================================
+
+1. /start -> pilih jenis layanan: Bot WhatsApp atau Bot Telegram.
+2. Pilih satu paket: Free, Standard, Pro, atau Ultra.
+3. Tampilkan rincian kuota, durasi AI, masa aktif bot, dan total yang sudah dihitung.
+4. Jika harga/QR belum dikonfigurasi, beri label DEMO dan jangan menerima pembayaran.
+5. Untuk layanan sungguhan, tampilkan QR yang dibuat dari integrasi pembayaran terverifikasi.
+   Tombol "Sudah bayar" hanya boleh membuat status "menunggu verifikasi owner"; jangan menyatakan lunas otomatis tanpa bukti provider.
+6. Telegram user ID dapat diambil otomatis dari akun Telegram yang mengirim order.
+7. Setelah pembayaran diverifikasi, minta nama bot dan arahkan pemilik ke halaman setup HTTPS privat.
+8. Jangan minta atau simpan token bot melalui chat Telegram. Token adalah secret. Masukkan lewat halaman HTTPS privat/secret manager, tampilkan hanya status tersimpan, lalu hapus input sementara.
+9. Tombol ON/OFF/RESTART hanya boleh aktif jika backend benar-benar mengelola proses terisolasi per pelanggan. Tampilkan status proses nyata, bukan status demo yang mengaku bot hidup.
+10. Restart hanya setelah proses mati/crash atau saat user meminta restart; gunakan process manager dengan batas CPU/RAM dan audit log tanpa token.
+11. Saat kuota habis, beri tahu owner untuk menambah slot/key melalui panel privat. Jangan otomatis berpindah key ketika provider membalas HTTP 429.
+12. Tawarkan jumlah layanan hanya sesuai kapasitas nyata: slot/provider yang tidak dikonfigurasi tidak tersedia, jangan menjual kapasitas palsu.
+
+============================================================
+4) FIELD YANG PERLU DIISI SEBELUM CHECKOUT NYATA
+============================================================
+
+Harga bot dasar WhatsApp:
+Harga bot dasar Telegram:
+Masa aktif paket (hari):
+Harga Ultra:
+Apakah Free tetap membayar biaya bot dasar:
+Aturan reset kuota downloader:
+Durasi AI dihitung sebagai sesi terus menerus atau reset berkala:
+Metode QR/payment gateway yang akan dipakai:
+URL/ID merchant QR (jangan tulis secret di sini):
+Status biaya Rp129: per order atau aturan lain:
+
+KETERBATASAN SAAT INI
+Website dan bot yang ada bukan layanan hosting multi-pelanggan. Pembelian, QR otomatis,
+penyimpanan token pelanggan, pembuatan bot pelanggan, serta panel ON/OFF/RESTART belum
+tersambung. Jangan menjual alur tersebut sebagai fitur aktif sebelum backend pembayaran,
+secret storage, provisioning, isolasi proses, status nyata, dan tes end-to-end selesai.

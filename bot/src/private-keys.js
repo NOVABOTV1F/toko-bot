@@ -11,7 +11,7 @@ const AI_PROVIDERS = [
   { number: 2, id: 'groq', label: 'Groq', envPrefix: 'AI_GROQ_KEY_', activeEnv: 'AI_GROQ_ACTIVE_SLOT' },
   { number: 3, id: 'openrouter', label: 'OpenRouter', envPrefix: 'AI_OPENROUTER_KEY_', activeEnv: 'AI_OPENROUTER_ACTIVE_SLOT' },
 ];
-export const MAX_AI_KEY_SLOTS = 5;
+export const MAX_AI_KEY_SLOTS = 3;
 const locks = new Map();
 
 export function keySpec(provider) { return SPECS[String(provider || '').toLowerCase()] || null; }

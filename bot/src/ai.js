@@ -1,41 +1,41 @@
+import { isIP } from 'node:net';
+const MAX_SLOTS = 3;
 const PROVIDERS = {
   gemini: {
-    activeEnv: 'AI_GEMINI_ACTIVE_SLOT',
-    keyEnv: slot => `AI_GEMINI_KEY_${slot}`,
-    modelEnv: 'AI_MODEL_GEMINI',
-    modelDefault: 'gemini-3.5-flash-lite',
-    kind: 'gemini',
+    activeEnv: 'AI_GEMINI_ACTIVE_SLOT', keyEnv: slot => `AI_GEMINI_KEY_${slot}`, baseEnv: slot => `AI_GEMINI_BASE_URL_${slot}`, legacyBaseEnv: 'AI_GEMINI_BASE_URL',
+    baseDefault: 'https://generativelanguage.googleapis.com/v1beta', modelEnv: 'AI_MODEL_GEMINI', modelDefault: 'gemini-3.5-flash-lite', kind: 'gemini',
   },
   groq: {
-    activeEnv: 'AI_GROQ_ACTIVE_SLOT',
-    keyEnv: slot => `AI_GROQ_KEY_${slot}`,
-    modelEnv: 'AI_MODEL_GROQ',
-    modelDefault: 'llama-3.3-70b-versatile',
-    endpoint: 'https://api.groq.com/openai/v1/chat/completions',
-    kind: 'openai',
+    activeEnv: 'AI_GROQ_ACTIVE_SLOT', keyEnv: slot => `AI_GROQ_KEY_${slot}`, baseEnv: slot => `AI_GROQ_BASE_URL_${slot}`, baseDefault: 'https://api.groq.com/openai/v1',
+    modelEnv: 'AI_MODEL_GROQ', modelDefault: 'llama-3.3-70b-versatile', kind: 'openai',
   },
   openrouter: {
-    activeEnv: 'AI_OPENROUTER_ACTIVE_SLOT',
-    keyEnv: slot => `AI_OPENROUTER_KEY_${slot}`,
-    modelEnv: 'AI_MODEL_OPENROUTER',
-    modelDefault: 'openai/gpt-oss-120b:free',
-    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
-    kind: 'openai',
+    activeEnv: 'AI_OPENROUTER_ACTIVE_SLOT', keyEnv: slot => `AI_OPENROUTER_KEY_${slot}`, baseEnv: slot => `AI_OPENROUTER_BASE_URL_${slot}`, baseDefault: 'https://openrouter.ai/api/v1',
+    modelEnv: 'AI_MODEL_OPENROUTER', modelDefault: 'openai/gpt-oss-120b:free', kind: 'openai',
   },
 };
 const ORDER = ['gemini', 'groq', 'openrouter'];
 const LEGACY_DKEY_BASE = (process.env.DKEY_BASE_URL || 'https://dkey.my.id/v1').replace(/\/$/, '');
 
-function keyFor(provider) {
+function keySlotFor(provider) {
   const config = PROVIDERS[provider];
-  const slot = Math.max(1, Math.min(5, Number(process.env[config.activeEnv]) || 1));
-  const selected = String(process.env[config.keyEnv(slot)] || '').trim();
-  if (selected) return selected;
-  for (let candidate = 1; candidate <= 5; candidate += 1) {
-    const key = String(process.env[config.keyEnv(candidate)] || '').trim();
-    if (key) return key;
-  }
-  return '';
+  const active = Number(process.env[config.activeEnv]) || 1;
+  if (active >= 1 && active <= MAX_SLOTS && String(process.env[config.keyEnv(active)] || '').trim()) return active;
+  for (let slot = 1; slot <= MAX_SLOTS; slot += 1) if (String(process.env[config.keyEnv(slot)] || '').trim()) return slot;
+  return 0;
+}
+function keyFor(provider) {
+  const slot = keySlotFor(provider);
+  return slot ? String(process.env[PROVIDERS[provider].keyEnv(slot)] || '').trim() : '';
+}
+function baseFor(provider, slot) {
+  const config = PROVIDERS[provider];
+  const raw = String(process.env[config.baseEnv(slot)] || (slot === 1 && config.legacyBaseEnv ? process.env[config.legacyBaseEnv] : '') || config.baseDefault).trim();
+  let base;
+  try { base = new URL(raw); } catch { throw new Error('AI provider base URL tidak valid.'); }
+  const host = base.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash || !host || isIP(host) || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) throw new Error('AI provider base URL harus HTTPS publik.');
+  return base.href.replace(/\/+$/, '');
 }
 export function selectedAIProvider() {
   const requested = String(process.env.DEFAULT_AI_PROVIDER || 'auto').toLowerCase();
@@ -53,9 +53,9 @@ function answerText(data) {
   if (Array.isArray(value)) return value.map(part => typeof part?.text === 'string' ? part.text : '').join('').trim();
   return '';
 }
-async function requestOpenAI(provider, key, model, messages, signal) {
-  const config = PROVIDERS[provider];
-  const response = await fetch(config.endpoint, {
+async function requestOpenAI(provider, key, slot, model, messages, signal) {
+  const endpoint = `${baseFor(provider, slot)}/chat/completions`;
+  const response = await fetch(endpoint, {
     method: 'POST',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ model, messages, max_tokens: 1200 }),
@@ -63,12 +63,8 @@ async function requestOpenAI(provider, key, model, messages, signal) {
   });
   return { response, data: await response.json().catch(() => ({})) };
 }
-async function requestGemini(key, model, messages, signal) {
-  const rawBase = String(process.env.AI_GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').trim();
-  let base;
-  try { base = new URL(rawBase); } catch { throw new Error('AI_GEMINI_BASE_URL is invalid.'); }
-  if (base.protocol !== 'https:' || base.username || base.password || base.search || base.hash || !base.hostname || base.hostname === 'localhost' || base.hostname.endsWith('.localhost') || base.hostname.endsWith('.local')) throw new Error('AI_GEMINI_BASE_URL must be a public HTTPS API base URL.');
-  const endpoint = `${base.href.replace(/\/+$/, '')}/models/${encodeURIComponent(model)}:generateContent`;
+async function requestGemini(key, slot, model, messages, signal) {
+  const endpoint = `${baseFor('gemini', slot)}/models/${encodeURIComponent(model)}:generateContent`;
   const contents = messages.map(message => ({ role: message.role === 'assistant' ? 'model' : 'user', parts: [{ text: message.content }] }));
   const response = await fetch(endpoint, {
     method: 'POST',
@@ -124,6 +120,7 @@ export async function askAI(_selection, prompt, history = []) {
   const messages = messagesFor(prompt, Array.isArray(history) ? history : []);
   let hadTemporaryFailure = false;
   for (const provider of providers) {
+    const slot = keySlotFor(provider);
     const key = keyFor(provider);
     const config = PROVIDERS[provider];
     const model = process.env[config.modelEnv] || config.modelDefault;
@@ -131,8 +128,8 @@ export async function askAI(_selection, prompt, history = []) {
     const timer = setTimeout(() => controller.abort(), 45000);
     try {
       const result = config.kind === 'gemini'
-        ? await requestGemini(key, model, messages, controller.signal)
-        : await requestOpenAI(provider, key, model, messages, controller.signal);
+        ? await requestGemini(key, slot, model, messages, controller.signal)
+        : await requestOpenAI(provider, key, slot, model, messages, controller.signal);
       if (result.response.status === 429) return 'Layanan AI sedang mencapai batas provider; tunggu sampai reset limit.';
       if (!result.response.ok) {
         console.error('AI request failed', result.response.status);

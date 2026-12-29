@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { askAI, askDkey, selectedAIProvider } from './ai.js';
 
 const names = [
-  'DEFAULT_AI_PROVIDER', 'AI_GEMINI_BASE_URL', 'AI_GEMINI_KEY_1', 'AI_GEMINI_KEY_2', 'AI_GEMINI_ACTIVE_SLOT', 'AI_MODEL_GEMINI',
-  'AI_GROQ_KEY_1', 'AI_GROQ_ACTIVE_SLOT', 'AI_MODEL_GROQ', 'AI_OPENROUTER_KEY_1', 'AI_OPENROUTER_ACTIVE_SLOT', 'AI_MODEL_OPENROUTER',
+  'DEFAULT_AI_PROVIDER', 'AI_GEMINI_BASE_URL', 'AI_GEMINI_BASE_URL_1', 'AI_GEMINI_BASE_URL_2', 'AI_GEMINI_BASE_URL_3', 'AI_GEMINI_KEY_1', 'AI_GEMINI_KEY_2', 'AI_GEMINI_KEY_3', 'AI_GEMINI_ACTIVE_SLOT', 'AI_MODEL_GEMINI',
+  'AI_GROQ_BASE_URL_1', 'AI_GROQ_BASE_URL_2', 'AI_GROQ_BASE_URL_3', 'AI_GROQ_KEY_1', 'AI_GROQ_KEY_2', 'AI_GROQ_KEY_3', 'AI_GROQ_ACTIVE_SLOT', 'AI_MODEL_GROQ', 'AI_OPENROUTER_BASE_URL_1', 'AI_OPENROUTER_BASE_URL_2', 'AI_OPENROUTER_BASE_URL_3', 'AI_OPENROUTER_KEY_1', 'AI_OPENROUTER_KEY_2', 'AI_OPENROUTER_KEY_3', 'AI_OPENROUTER_ACTIVE_SLOT', 'AI_MODEL_OPENROUTER',
   'DKEY_API_KEY', 'DKEY_BASE_URL',
 ];
 function saveEnv() { return Object.fromEntries(names.map(name => [name, process.env[name]])); }
@@ -61,10 +61,10 @@ test('Gemini supports an HTTPS custom base URL and rejects insecure URLs before 
   process.env.DEFAULT_AI_PROVIDER='gemini';process.env.AI_GEMINI_KEY_1='fake_gemini_key_for_tests_123456';
   let requested='';globalThis.fetch=async url=>{requested=String(url);return{ok:true,json:async()=>({candidates:[{content:{parts:[{text:'Custom OK'}]}}]})};};
   try {
-    process.env.AI_GEMINI_BASE_URL='https://generativelanguage.googleapis.com/v1beta/';
+    process.env.AI_GEMINI_BASE_URL_1='https://generativelanguage.googleapis.com/v1beta/';
     assert.equal(await askAI('','test'),'Custom OK');
     assert.match(requested,/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent/);
-    process.env.AI_GEMINI_BASE_URL='http://127.0.0.1:8080';
+    process.env.AI_GEMINI_BASE_URL_1='http://127.0.0.1:8080';
     const before=requested;assert.equal(await askAI('','test'),'Layanan AI tidak dapat dihubungi. Coba lagi nanti.');assert.equal(requested,before);
   } finally {globalThis.fetch=originalFetch;restoreEnv(saved);}
 });
@@ -87,6 +87,17 @@ test('Groq and OpenRouter use their configured API routes while errors stay gene
     assert.equal(answer, 'OK');
     assert.match(calls[1].url, /openrouter\.ai\/api\/v1\/chat\/completions/);
   } finally { globalThis.fetch = originalFetch; restoreEnv(saved); }
+});
+
+
+test('each of three configured AI slots can use its own provider base URL', async () => {
+  const saved=saveEnv(), originalFetch=globalThis.fetch; clearEnv();
+  process.env.DEFAULT_AI_PROVIDER='groq'; process.env.AI_GROQ_KEY_2='fake_groq_key_for_tests_123456'; process.env.AI_GROQ_ACTIVE_SLOT='2';
+  process.env.AI_GROQ_BASE_URL_2='https://groq-slot-two.example/v1';
+  let requested=''; globalThis.fetch=async url=>{requested=String(url);return new Response(JSON.stringify({choices:[{message:{content:'Slot URL OK'}}]}),{status:200});};
+  try { assert.equal(await askAI('','test'),'Slot URL OK'); assert.equal(requested,'https://groq-slot-two.example/v1/chat/completions');
+    process.env.AI_GROQ_BASE_URL_2='http://127.0.0.1:8080'; const before=requested; assert.equal(await askAI('','test'),'Layanan AI tidak dapat dihubungi. Coba lagi nanti.'); assert.equal(requested,before);
+  } finally {globalThis.fetch=originalFetch; restoreEnv(saved);}
 });
 
 test('DKEY commands use only DKEY endpoint and never fall through to general providers', async () => {
