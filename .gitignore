@@ -1,0 +1,15 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.DS_Store
+*.log
+coverage/
+data/
+**/data/
+**/auth/
+**/auth_info_baileys/
+**/session/
+**/sessions/
+*.tmp
+nila-store

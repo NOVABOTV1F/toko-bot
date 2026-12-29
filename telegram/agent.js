@@ -1,0 +1,344 @@
+import { isIP } from 'node:net';
+import { askAI, askDkey, selectedAIProvider } from '../bot/src/ai.js';
+import { getTelegramGroup, setTelegramGroup } from './state.js';
+
+const MAX_REPLY = 4000;
+const MAX_PAGE = 1_000_000;
+const MAX_TELEGRAM_FILE = 20 * 1024 * 1024;
+const SYSTEM_PROMPT = 'Kamu agen AI pribadi Telegram. Jawab natural dan ringkas. Tools yang tersedia terbatas pada cek website via perintah “cek website <URL>”, baca file raw GitHub via “baca github <raw URL>”, dan cek waktu WIB via pertanyaan waktu. Jangan mengaku sudah melakukan tool jika belum. Akses hanya untuk owner.';
+const history = new Map();
+const moderationCounts = new Map();
+const mediaCommands = new Set(['play','mp3','tt','hd','hdv','sa','brat','bratpjg','genefoto']);
+
+export function safePublicHttps(raw) {
+  let url;
+  try { url = new URL(raw); } catch { throw new Error('URL tidak valid.'); }
+  const host = url.hostname.toLowerCase().replace(/\.$/, '');
+  if (url.protocol !== 'https:' || url.username || url.password || isIP(host) || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) throw new Error('Pakai URL HTTPS publik yang valid.');
+  return url;
+}
+async function fetchText(url, fetchImpl) {
+  const response = await fetchImpl(url, { redirect: 'error', signal: AbortSignal.timeout(12000), headers: { 'user-agent': 'NilaStoreTelegramAgent/1.0' } });
+  if (!response.ok) throw new Error(`Situs merespons HTTP ${response.status}.`);
+  const size = Number(response.headers.get('content-length') || 0);
+  if (size > MAX_PAGE) throw new Error('Halaman terlalu besar untuk dibaca.');
+  const text = await response.text();
+  if (text.length > MAX_PAGE) throw new Error('Halaman terlalu besar untuk dibaca.');
+  return text;
+}
+function plainText(html) { return html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ').replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim(); }
+async function runTool(text, fetchImpl, now) {
+  const trimmed = text.trim();
+  if (/\b(jam berapa|waktu sekarang|tanggal sekarang|waktu saat ini)\b/i.test(trimmed) || /^\/?waktu\b/i.test(trimmed)) return new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(now());
+  const site = trimmed.match(/^(?:cek|periksa|buka) website\s+(https:\/\/\S+)/i);
+  if (site) {
+    const url = safePublicHttps(site[1]);
+    const html = await fetchText(url.href, fetchImpl);
+    const title = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]?.replace(/\s+/g, ' ').trim();
+    return `Website: ${url.hostname}\nJudul: ${title || 'tidak tersedia'}\nIsi: ${plainText(html).slice(0, 1800) || 'Tidak ada teks yang dapat dibaca.'}`;
+  }
+  const github = trimmed.match(/^(?:baca github|baca file)\s+(https:\/\/raw\.githubusercontent\.com\/\S+)/i);
+  if (github) {
+    const url = safePublicHttps(github[1]);
+    if (url.hostname !== 'raw.githubusercontent.com') throw new Error('Hanya raw.githubusercontent.com yang diizinkan.');
+    const text = await fetchText(url.href, fetchImpl);
+    return `Isi file GitHub (cuplikan):\n${text.slice(0, 3500)}`;
+  }
+  return null;
+}
+function commandOf(text) {
+  const match = String(text || '').trim().match(/^[./]([a-zA-Z0-9_+.-]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
+  return match ? { name: match[1].toLowerCase(), arg: (match[2] || '').trim() } : null;
+}
+function remember(key, role, content) {
+  const rows = history.get(key) || [];
+  rows.push({ role, content: String(content).slice(0, 4000) });
+  history.set(key, rows.slice(-8));
+  if (history.size > 500) history.delete(history.keys().next().value);
+}
+function mathResult(expression) {
+  const source = String(expression || '').replace(/\s+/g, '');
+  const tokens = source.match(/\d+(?:\.\d+)?|[()+\-*/%]/g) || [];
+  if (!source || tokens.join('') !== source || tokens.length > 100) throw new Error('Ekspresi tidak valid.');
+  let p = 0;
+  const factor = () => { if (tokens[p] === '-') { p++; return -factor(); } if (tokens[p] === '(') { p++; const v = sum(); if (tokens[p++] !== ')') throw Error(); return v; } const v = Number(tokens[p++]); if (!Number.isFinite(v)) throw Error(); return v; };
+  const product = () => { let v = factor(); while (['*','/','%'].includes(tokens[p])) { const op = tokens[p++], r = factor(); if ((op === '/' || op === '%') && r === 0) throw Error(); v = op === '*' ? v*r : op === '/' ? v/r : v%r; } return v; };
+  const sum = () => { let v = product(); while (tokens[p] === '+' || tokens[p] === '-') { const op = tokens[p++], r = product(); v = op === '+' ? v+r : v-r; } return v; };
+  const value = sum(); if (p !== tokens.length || !Number.isFinite(value)) throw Error('Ekspresi tidak valid.'); return value;
+}
+function menuText() {
+  return ['NILA STORE BOT · menu', '', 'AI: /ai, /aim, /aic', 'Owner: /o, /keys, /usekey-1-2, /useprovider-1, /useprovider-auto', 'Pencarian: /search, /ytscan, /ytmusicsearch', 'Media: /play (video + MP3 + LRC jika tersedia), /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Grup (owner-admin): /open, /close, /nolink on|off, /nohina on|off, /groupinfo, /linkgc', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
+}
+async function telegramCall(token, method, payload, fetchImpl) {
+  if (!token) throw new Error('TELEGRAM_BOT_TOKEN belum disetel.');
+  const response = await fetchImpl(`https://api.telegram.org/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.ok) throw new Error(`Telegram API ${method} gagal${response.status ? ` (HTTP ${response.status})` : ''}.`);
+  return data.result;
+}
+async function readTelegramMedia(message, token, fetchImpl) {
+  const source = message?.photo?.at(-1) || message?.video || message?.document;
+  const fileId = source?.file_id;
+  if (!fileId) throw new Error('Balas foto/video yang ingin diproses.');
+  if (Number(source.file_size || 0) > MAX_TELEGRAM_FILE) throw new Error('File Telegram terlalu besar; batas proses 20 MB.');
+  const info = await telegramCall(token, 'getFile', { file_id: fileId }, fetchImpl);
+  if (!info?.file_path) throw new Error('Telegram tidak memberi path media.');
+  const url = `https://api.telegram.org/file/bot${token}/${info.file_path}`;
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(30000), redirect: 'error' });
+  if (!response.ok) throw new Error('Gagal mengambil media dari Telegram.');
+  const buffer = Buffer.from(await response.arrayBuffer());
+  if (!buffer.length || buffer.length > MAX_TELEGRAM_FILE) throw new Error('File Telegram kosong atau melebihi batas 20 MB.');
+  return buffer;
+}
+async function sendFile(sendMedia, chatId, method, buffer, filename, mime, caption, replyTo) {
+  if (Buffer.byteLength(buffer) > 50 * 1024 * 1024) throw new Error('File melebihi batas kirim Telegram 50 MB.');
+  if (!sendMedia) throw new Error('Pengiriman media Telegram belum dikonfigurasi.');
+  return sendMedia(chatId, { method, buffer, filename, mime, caption: String(caption || '').slice(0, 900), replyTo });
+}
+async function getExternalModules() {
+  const [search, naze, local, images] = await Promise.all([
+    import('../bot/src/public-search.js'), import('../bot/src/naze-api.js'), import('../bot/src/local-downloader.js'), import('../bot/src/free-image.js'),
+  ]);
+  return { ...search, ...naze, ...local, ...images };
+}
+async function externalText(url, fetchImpl) {
+  const res = await fetchImpl(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res;
+}
+async function weather(code, fetchImpl) {
+  const value = String(code || '').trim();
+  if (!/^\d{2}\.\d{2}\.\d{2}\.\d{4}$/.test(value)) throw new Error('Gunakan kode adm4 BMKG, contoh: 31.71.03.1001.');
+  const response = await externalText(`https://api.bmkg.go.id/publik/prakiraan-cuaca?adm4=${encodeURIComponent(value)}`, fetchImpl);
+  const data = await response.json();
+  const rows = (data?.data || []).flatMap(x => x?.cuaca || []).flat().slice(0, 6);
+  if (!rows.length) throw new Error('BMKG tidak menemukan prakiraan untuk kode itu.');
+  const location = data?.lokasi || {};
+  return [`Cuaca BMKG: ${location.desa || location.kecamatan || value}`, ...rows.map(x => `${x.local_datetime || x.datetime || ''}: ${x.weather_desc || x.weather || '—'}, ${x.t || '—'}°C, kelembapan ${x.hu || '—'}%`) ].join('\n');
+}
+async function dispatch(command, { message, chatId, userId, env, sendMessage, sendMedia, fetchImpl, now }) {
+  const { name, arg } = command;
+  const quoted = message.reply_to_message || message;
+  const replyTo = message.message_id;
+  const respond = (text) => String(text).slice(0, MAX_REPLY);
+  if (name === 'start') return respond(`Agen Telegram siap.\n${menuText()}`);
+  if (['o','aw','owner','menu_owner','menuowner'].includes(name)) { const {listAIKeySlots}=await import('../bot/src/private-keys.js'); return respond(`PANEL OWNER · ${env.BOT_NAME||'Nila Store'}\nBackend AI: ${env.DEFAULT_AI_PROVIDER||'auto'}\n${listAIKeySlots(env).map(p=>`${p.label}: ${p.slots.filter(x=>x.configured).length}/5 key tersetel`).join('\n')}\n\nKey tidak pernah ditampilkan atau diterima lewat chat. Ubah langsung di .env/panel. Perintah: /keys, /usekey-1-2, /useprovider-1, /useprovider-auto.`); }
+  if (name === 'list' && arg.toLowerCase()==='key' || name==='keys') { const {listAIKeySlots,maskKey}=await import('../bot/src/private-keys.js'); return respond(listAIKeySlots(env).map(p=>`${p.number}. ${p.label}:\n${p.slots.map(x=>`  ${x.slot}${x.active?'*':''}: ${x.configured?'terpasang':'kosong'}`).join('\n')}`).join('\n')+'\nKey tidak ditampilkan. Atur key lewat .env/server panel.'); }
+  if (/^usekey-\d+-\d+$/.test(name)) { const [,provider,slot]=name.match(/^usekey-(\d+)-(\d+)$/); try { const {setActiveAIKey}=await import('../bot/src/private-keys.js'); const result=await setActiveAIKey(provider,slot); return respond(`Slot ${result.slot} provider ${result.provider} dipilih.`); } catch(error) { return respond(error.message); } }
+  if (/^useprovider-(?:auto|[1-3])$/.test(name)) { const provider=name.slice('useprovider-'.length); try { const {setDefaultAIProvider}=await import('../bot/src/private-keys.js'); const result=await setDefaultAIProvider(provider); return respond(`Provider default: ${result.label}.`); } catch(error) { return respond(error.message); } }
+  if (/^(?:addkey-|newkey-)/.test(name)) return respond('Key tidak boleh dikirim melalui chat. Isi key langsung di .env atau Environment panel server; tidak pernah ditampilkan kembali.');
+  if (name === 'menu' || name === 'help') return respond(menuText());
+  if (name === 'ping') return respond(`ONLINE · Node ${process.version} · uptime ${Math.floor(process.uptime()/60)} menit · RSS ${Math.round(process.memoryUsage().rss/1024/1024)} MB`);
+  if (name === 'waktu' || name === 'time') return respond(new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(now()));
+  if (name === 'ai' || name === 'ask') {
+    if (!arg) return respond('Format: /ai <pertanyaan>.');
+    const key = String(chatId), rows = history.get(key) || [];
+    const answer = await askAI(selectedAIProvider(), arg, rows);
+    remember(key, 'user', arg); remember(key, 'assistant', answer);
+    return respond(answer);
+  }
+  if (name === 'aim' || name === 'aic') return respond(await askDkey(arg));
+  if (name === 'search' || name === 'ytscan' || name === 'ytmusicsearch') {
+    if (!arg) return respond(`Format: /${name} <kata kunci>.`);
+    try {
+      const mod = await getExternalModules();
+      const rows = name === 'search' ? await mod.googleSearch(arg, 8) : await mod.youtubeSearch(arg, name === 'ytmusicsearch' ? 20 : 15);
+      if (!rows.length) throw new Error('Hasil pencarian kosong.');
+      return respond(rows.map((row, i) => `${i+1}. ${row.title}${row.channel ? ` · ${row.channel}` : ''}\n${row.url || `https://youtube.com/watch?v=${row.id}`}`).join('\n\n'));
+    } catch (error) { return respond(`${error.message || 'Pencarian gagal.'} Coba lagi nanti.`); }
+  }
+  if (name === 'play' || name === 'mp3' || name === 'tt') {
+    if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
+    try {
+      const mod = await getExternalModules();
+      const [video, audio] = await Promise.allSettled([
+        name === 'mp3' ? Promise.resolve(null) : (async()=>{try{return await mod.downloadNazeVideo(arg);}catch{return mod.downloadLocalVideo(arg);}})(),
+        (async()=>{try{return await mod.downloadNazeMp3(arg);}catch{return mod.downloadLocalMp3(arg);}})(),
+      ]);
+      const meta = await (await import('../bot/src/music.js')).getSourceMetadata(arg,{fetchImpl});
+      if (video.status === 'fulfilled' && video.value) await sendFile(sendMedia, chatId, 'sendVideo', video.value.buffer, 'video.mp4', video.value.mime || 'video/mp4', `${meta.title||'Video hasil unduh'}${meta.artist?` · ${meta.artist}`:''}. Pastikan kamu berhak menyimpan dan membagikannya.`, replyTo);
+      if (audio.status === 'fulfilled') await sendFile(sendMedia, chatId, 'sendAudio', audio.value.buffer, 'audio.mp3', audio.value.mime || 'audio/mpeg', `${meta.title||'Audio'}${meta.artist?` · ${meta.artist}`:''} · MP3 128 kbps.`, replyTo);
+      const failures = [video, audio].filter(x => x.status === 'rejected');
+      if (name === 'play') { const timed = await (await import('../bot/src/music.js')).getTimedLyrics(arg,{fetchImpl}); if (timed.lrc) await sendFile(sendMedia,chatId,'sendDocument',Buffer.from(timed.lrc,'utf8'),`${timed.title||'lyrics'}.lrc`,'text/plain','Lirik bertimestamp.',replyTo); else await respond('Lirik bertimestamp: no lirik.'); }
+      return failures.length ? `Selesai sebagian. ${failures.length} file gagal diunduh. ${failures.map(x=>x.reason?.message||'coba lagi').join(' ')}` : `Selesai, media terkirim.`;
+    } catch (error) { return respond(error.message || 'Unduhan gagal.'); }
+  }
+  if (name === 'artikan' || name === 'translate') {
+    if (!arg) return respond('Format: /artikan <teks>.');
+    try { const url = new URL('https://translate.googleapis.com/translate_a/single'); url.search = new URLSearchParams({ client:'gtx', sl:'auto', tl:'id', dt:'t', q:arg }).toString(); const response = await externalText(url, fetchImpl); const data = await response.json(); return respond((data[0]||[]).map(x=>x?.[0]||'').join('') || 'Terjemahan kosong.'); }
+    catch { return respond('Terjemahan tidak tersedia saat ini.'); }
+  }
+  if (name === 'kamus') {
+    if (!arg) return respond('Format: /kamus <kata>.');
+    try { const response = await externalText(`https://api.dictionaryapi.dev/api/v2/entries/en/${encodeURIComponent(arg)}`, fetchImpl); const data = await response.json(); const lines = (data[0]?.meanings||[]).slice(0,3).map(x=>`${x.partOfSpeech}: ${x.definitions?.[0]?.definition||''}`); return respond(lines.join('\n') || 'Arti tidak tersedia.'); }
+    catch { return respond('Arti tidak ditemukan; kamus ini terutama mendukung bahasa Inggris.'); }
+  }
+  if (name === 'infocuaca' || name === 'cuaca') { try { return respond(await weather(arg, fetchImpl)); } catch (error) { return respond(error.message || 'Prakiraan gagal.'); } }
+  if (name === 'math') { try { return respond(`Hasil: ${mathResult(arg)}`); } catch { return respond('Ekspresi tidak valid. Contoh: /math (12+3)*4.'); } }
+  if (name === 'dadu') return respond(`Dadu: ${1 + Math.floor(Math.random()*6)}`);
+  if (name === 'koin') return respond(Math.random() < .5 ? 'Angka' : 'Gambar');
+  if (name === 'suit') { const user = arg.toLowerCase(), bot = ['batu','gunting','kertas'][Math.floor(Math.random()*3)]; if (!['batu','gunting','kertas'].includes(user)) return respond('Format: /suit batu|gunting|kertas.'); const a=['batu','gunting','kertas'].indexOf(user), b=['batu','gunting','kertas'].indexOf(bot); return respond(`${user} vs ${bot}: ${a===b?'seri':(a-b+3)%3===1?'menang':'kalah'}.`); }
+  if (name==='wordle') { const target='KUNCI',guess=arg.trim().toUpperCase(); if(!/^[A-Z]{5}$/.test(guess)) return respond('Format: /wordle <5 huruf>. Kata hari ini: kata Indonesia 5 huruf.'); return respond([...guess].map((c,i)=>c===target[i]?'🟩':target.includes(c)?'🟨':'⬛').join('')+(guess===target?' Benar!':' Coba lagi.')); }
+  if (name==='truthordare') return respond('Jujur: hal baru apa yang ingin kamu pelajari?');
+  if (name==='wouldyourrather') return respond('Pilih: bisa memahami semua bahasa atau bisa memainkan semua alat musik?');
+  if (name==='reaction') return respond('Pilih reaksi: jempol, tertawa, atau tepuk tangan.');
+  const gameMap = { tebakkata:'tebakkata',asahotak:'asahotak',caklontong:'caklontong',siapakahaku:'siapakahaku',tebakibukota:'tebakibukota',tebakbendera:'tebakbendera',susunkata:'susunkata',tebakbom:'tebakbom',nyerah:'nyerah',tictactoe:'tictactoe',ulartangga:'ulartangga' };
+  if (gameMap[name]) {
+    const games = await import('../bot/src/local-games.js');
+    const jid = String(chatId);
+    const result = name === 'tebakbom' ? games.bombGame(jid,arg) : name === 'nyerah' ? games.giveUpQuiz(jid) : name === 'tictactoe' ? games.ticTacToe(jid,String(userId),arg) : name === 'ulartangga' ? games.snakesLadders(jid) : arg ? games.answerQuiz(gameMap[name],jid,arg) : games.startQuiz(gameMap[name],jid);
+    return respond(result);
+  }
+  if (name === 'genefoto') {
+    if (!arg) return respond('Format: /genefoto <deskripsi gambar>.');
+    try { const { generateHordeImage } = await import('../bot/src/free-image.js'); const image = await generateHordeImage(arg); await sendFile(sendMedia,chatId,'sendPhoto',image.buffer,'generated.png',image.mime,'Gambar hasil AI Horde.',replyTo); return respond('Gambar berhasil dikirim.'); }
+    catch (error) { return respond(error.message || 'Gambar gagal dibuat; coba lagi nanti.'); }
+  }
+  if (name === 'brat' || name === 'bratpjg') {
+    if (!arg) return respond(`Format: /${name} <teks>.`);
+    try { const media = await import('../bot/src/media-tools.js'); if (name === 'brat') { const buffer = await media.createBratSticker(arg); return sendFile(sendMedia,chatId,'sendSticker',buffer,'sticker.webp','image/webp','',replyTo); } const buffer = await media.createBratVideo(arg); return sendFile(sendMedia,chatId,'sendVideo',buffer,'brat.mp4','video/mp4','Brat video.',replyTo); }
+    catch (error) { return respond(error.message || 'Pembuatan media gagal.'); }
+  }
+  if (name === 'hd' || name === 'hdv' || name === 'sa') {
+    try {
+      const media = await import('../bot/src/media-tools.js');
+      const source = await readTelegramMedia(quoted, env.TELEGRAM_BOT_TOKEN, fetchImpl);
+      if (name === 'hd') return sendFile(sendMedia,chatId,'sendPhoto',await media.upscaleImage(source),'upscaled.jpg','image/jpeg','Foto di-upscale lokal.',replyTo);
+      if (name === 'hdv') return sendFile(sendMedia,chatId,'sendVideo',await media.improveVideo(source),'enhanced.mp4','video/mp4','Video diproses lokal; ini bukan pemulihan detail AI.',replyTo);
+      const sticker = await media.stickerFromVideo(source);
+      await sendFile(sendMedia,chatId,'sendDocument',sticker,'video-sticker.webp','image/webp','Sticker animasi (dokumen Telegram).',replyTo);
+      const audio = await media.extractVideoAudio(source);
+      await sendFile(sendMedia,chatId,'sendVoice',audio,'audio.mp3','audio/mpeg','Audio video dikirim terpisah. Deteksi desahan/dewasa belum tersedia.',replyTo);
+      return respond('Sticker dan audio dikirim terpisah; Telegram tidak menggabungkan suara ke sticker.');
+    } catch (error) { return respond(error.message || 'Pemrosesan media gagal.'); }
+  }
+  if (['open','close','groupinfo','linkgc','nolink','nohina','noubhpgm','nosa18+'].includes(name)) {
+    if (!['group','supergroup'].includes(message.chat.type)) return respond('Perintah ini hanya dapat dipakai di grup.');
+    const result = await groupCommand(name,arg,{message,env,fetchImpl});
+    return respond(result);
+  }
+  return respond(`Perintah tidak dikenal: /${name}. Ketik /menu.`);
+}
+async function groupCommand(name,arg,{message,env,fetchImpl}) {
+  const chatId=message.chat.id, token=env.TELEGRAM_BOT_TOKEN, owner=String(env.OWNER_CHAT_ID||'');
+  const actor=String(message.from?.id||'');
+  if (actor!==owner) return 'Hanya owner bot yang dapat mengubah fitur grup.';
+  const chatInfo=await telegramCall(token,'getChat',{chat_id:chatId},fetchImpl);
+  const ownerInfo=await telegramCall(token,'getChatMember',{chat_id:chatId,user_id:actor},fetchImpl);
+  if (!['creator','administrator'].includes(ownerInfo?.status)) return 'Owner harus menjadi admin grup.';
+  const me=await telegramCall(token,'getMe',{},fetchImpl);
+  const botInfo=await telegramCall(token,'getChatMember',{chat_id:chatId,user_id:me.id},fetchImpl);
+  if (!['creator','administrator'].includes(botInfo?.status)) return 'Jadikan bot admin grup dulu.';
+  if(name==='groupinfo') return `${chatInfo.title||'Grup'}\nID: ${chatId}\nAnggota: ${chatInfo.member_count ?? 'tidak tersedia'}`;
+  if(name==='linkgc') return (await telegramCall(token,'exportChatInviteLink',{chat_id:chatId},fetchImpl));
+  if(name==='open'||name==='close') {
+    if(name==='close') {
+      const prior=chatInfo.permissions||{can_send_messages:true,can_send_audios:true,can_send_documents:true,can_send_photos:true,can_send_videos:true,can_send_video_notes:true,can_send_voice_notes:true,can_send_polls:true,can_send_other_messages:true,can_add_web_page_previews:true};
+      await setTelegramGroup(chatId,{priorPermissions:prior,groupClosed:true});
+      await telegramCall(token,'setChatPermissions',{chat_id:chatId,permissions:{can_send_messages:false}},fetchImpl);
+      return 'Grup ditutup untuk anggota. Admin tetap dapat mengirim.';
+    }
+    const saved=await getTelegramGroup(chatId);
+    const permissions=saved.priorPermissions||{can_send_messages:true,can_send_audios:true,can_send_documents:true,can_send_photos:true,can_send_videos:true,can_send_video_notes:true,can_send_voice_notes:true,can_send_polls:true,can_send_other_messages:true,can_add_web_page_previews:true};
+    await telegramCall(token,'setChatPermissions',{chat_id:chatId,permissions},fetchImpl);
+    await setTelegramGroup(chatId,{groupClosed:false});
+    return 'Grup dibuka kembali.';
+  }
+  if(name==='nolink'||name==='nohina') { const on=arg.toLowerCase()!=='off'; await setTelegramGroup(chatId,{[name]:on}); return `${name} ${on?'diaktifkan':'dimatikan'}; data aturan disimpan di data/telegram-state.json.`; }
+  if(name==='nosa18+') return 'Deteksi sticker/audio desahan tidak tersedia dan tidak dijalankan otomatis.';
+  return 'Telegram tidak menyediakan event tepercaya untuk mendeteksi dan memulihkan perubahan deskripsi grup; fitur noubhpgm tidak tersedia.';
+}
+const LINK_RE=/(?:https?:\/\/|www\.|t\.me\/|telegram\.me\/)/i;
+const INSULT_RE=/\b(?:anjing|bangsat|kontol|memek|tolol|goblok|bajingan)\b/i;
+export async function moderateTelegramUpdate(update,{env=process.env,fetchImpl=fetch}={}) {
+  const message=update?.message;
+  if(!message || !['group','supergroup'].includes(message.chat?.type) || !message.text) return false;
+  const flags=await getTelegramGroup(message.chat.id);
+  const token=env.TELEGRAM_BOT_TOKEN;
+  if(flags.nolink && LINK_RE.test(message.text)) {
+    const member=await telegramCall(token,'getChatMember',{chat_id:message.chat.id,user_id:message.from?.id},fetchImpl);
+    if(!['creator','administrator'].includes(member?.status)) { await telegramCall(token,'deleteMessage',{chat_id:message.chat.id,message_id:message.message_id},fetchImpl); return true; }
+  }
+  if(flags.nohina && INSULT_RE.test(message.text)) {
+    const member=await telegramCall(token,'getChatMember',{chat_id:message.chat.id,user_id:message.from?.id},fetchImpl);
+    if(!['creator','administrator'].includes(member?.status)) {
+      await telegramCall(token,'deleteMessage',{chat_id:message.chat.id,message_id:message.message_id},fetchImpl);
+      const key=`${message.chat.id}:${message.from?.id}`,count=(moderationCounts.get(key)||0)+1;moderationCounts.set(key,count);
+      await telegramCall(token,'sendMessage',{chat_id:message.chat.id,text:`Peringatan ${Math.min(count,4)}/4: hindari hinaan. Pesan dihapus; pelanggaran berulang perlu ditangani admin.`,reply_to_message_id:message.message_id},fetchImpl);
+      return true;
+    }
+  }
+  return false;
+}
+export async function handleTelegramUpdate(update, { env=process.env, sendMessage, sendMedia, fetchImpl=fetch, now=()=>new Date() }={}) {
+  const message=update?.message;
+  if (!message?.chat) return {ignored:true};
+  const privateOwner=message.chat.type==='private' && String(message.chat.id)===String(env.OWNER_CHAT_ID||'') && (!message.from || String(message.from.id)===String(env.OWNER_CHAT_ID||''));
+  const ownerGroup=['group','supergroup'].includes(message.chat.type) && String(message.from?.id||'')===String(env.OWNER_CHAT_ID||'');
+  if(ownerGroup) {
+    try { if(await moderateTelegramUpdate(update,{env,fetchImpl})) return {ignored:true,moderated:true}; } catch { /* missing admin permissions do not stop owner controls */ }
+  }
+  if(!privateOwner && !ownerGroup) { if(['group','supergroup'].includes(message.chat.type)) { try { await moderateTelegramUpdate(update,{env,fetchImpl}); } catch {} } return {ignored:true}; }
+  const text=String(message.text||message.caption||'').slice(0,12000);
+  if(!text) return {ignored:true};
+  const chatId=message.chat.id;
+  const send=async(id,body,opts={})=>{ if(!sendMessage) return; await sendMessage(id,body,opts); };
+  const command=commandOf(text);
+  let answer;
+  if(command) {
+    try { answer=await dispatch(command,{message,chatId,userId:message.from?.id||chatId,env,sendMessage:send,sendMedia,fetchImpl,now}); }
+    catch(error) { answer=error?.message||'Perintah gagal dijalankan.'; }
+  } else {
+    try { answer=await runTool(text,fetchImpl,now); }
+    catch(error) { answer=error?.message||'Tool gagal dijalankan.'; }
+    if(!answer) {
+      const key=String(chatId), rows=history.get(key)||[];
+      answer=await askAI(selectedAIProvider(),`${SYSTEM_PROMPT}\n\nPesan owner: ${text}`,rows);
+      remember(key,'user',text); remember(key,'assistant',answer);
+    }
+  }
+  answer=String(answer||'Selesai.').slice(0,MAX_REPLY);
+  if(sendMessage && answer) await send(chatId,answer,{replyTo:message.message_id});
+  return {ignored:false,answer};
+}
+export async function sendTelegramMessage(token, chatId, text, fetchImpl=fetch, options={}) {
+  const payload={chat_id:chatId,text:String(text).slice(0,MAX_REPLY)};
+  if(options.replyTo) payload.reply_to_message_id=options.replyTo;
+  const response=await fetchImpl(`https://api.telegram.org/bot${token}/sendMessage`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:AbortSignal.timeout(12000)});
+  if(!response.ok) throw new Error(`Telegram send failed: HTTP ${response.status}`);
+}
+export async function sendTelegramMedia(token,chatId,{method,buffer,filename,mime,caption,replyTo},fetchImpl=fetch) {
+  const form=new FormData(); form.set('chat_id',String(chatId));
+  if(caption) form.set('caption',String(caption).slice(0,900));
+  if(replyTo) form.set('reply_to_message_id',String(replyTo));
+  const field={sendPhoto:'photo',sendVideo:'video',sendAudio:'audio',sendVoice:'voice',sendSticker:'sticker',sendDocument:'document'}[method];
+  if(!field) throw new Error('Tipe media Telegram tidak didukung.');
+  form.set(field,new Blob([buffer],{type:mime||'application/octet-stream'}),filename||'media.bin');
+  const response=await fetchImpl(`https://api.telegram.org/bot${token}/${method}`,{method:'POST',body:form,signal:AbortSignal.timeout(45000)});
+  const data=await response.json().catch(()=>({}));
+  if(!response.ok||!data.ok) throw new Error(`Telegram gagal mengirim media (${method}).`);
+}
+export async function startTelegramPolling({env=process.env,fetchImpl=fetch,logger=console}={}) {
+  const token=env.TELEGRAM_BOT_TOKEN;
+  if(!token || !env.OWNER_CHAT_ID) throw new Error('TELEGRAM_BOT_TOKEN dan OWNER_CHAT_ID wajib diisi.');
+  let offset=0, stopping=false;
+  const stop=()=>{stopping=true;};
+  while(!stopping) {
+    try {
+      const url=`https://api.telegram.org/bot${token}/getUpdates?timeout=50&allowed_updates=${encodeURIComponent(JSON.stringify(['message']))}${offset?`&offset=${offset}`:''}`;
+      const response=await fetchImpl(url,{signal:AbortSignal.timeout(65000)});
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok||!data.ok) throw new Error(`getUpdates HTTP ${response.status}`);
+      for(const update of data.result||[]) {
+        offset=Math.max(offset,Number(update.update_id||0)+1);
+        try { await handleTelegramUpdate(update,{env,fetchImpl,sendMessage:(id,text,opts)=>sendTelegramMessage(token,id,text,fetchImpl,opts),sendMedia:(id,file)=>sendTelegramMedia(token,id,file,fetchImpl)}); }
+        catch(error) { logger.error?.(`[telegram] update gagal: ${error?.message||'unknown'}`); }
+      }
+    } catch(error) {
+      if(stopping) break;
+      logger.error?.(`[telegram] polling gagal; coba lagi: ${error?.message||'unknown'}`);
+      await new Promise(resolve=>setTimeout(resolve,3000));
+    }
+  }
+  return {stop};
+}

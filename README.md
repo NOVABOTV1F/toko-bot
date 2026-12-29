@@ -1,2 +1,68 @@
-# toko-bot
-Website Nila Store untuk layanan bot digital. Repository website saja, tanpa backend bot.
+# Nila Store + WhatsApp bot
+
+Website Nila Store dan bot WhatsApp berada dalam satu repo Node.js yang sama. Website punya katalog, permintaan pesanan, chat pelanggan ↔ owner, inbox owner, dan unggahan bukti transfer yang disimpan lokal. Bot WhatsApp Baileys berada di `bot/`. Server web dan bot dijalankan sebagai dua proses dari satu folder repo; tidak perlu memindahkan source ke repo lain.
+
+## Jalankan sekarang di komputer sendiri
+
+Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari perangkat lain, aplikasi harus berjalan di komputer/server yang menyala dan bisa diakses lewat HTTPS.
+
+1. Salin `.env.example` menjadi `.env` di root repo.
+2. Isi `OWNER_PASSWORD` dengan password unik minimal 12 karakter. Untuk menautkan WhatsApp owner, isi `OWNER_NUMBER` dan `PAIRING_NUMBER` dengan digit internasional tanpa tanda `+`. Jangan taruh key/token atau sesi WhatsApp di repo.
+3. Di folder root repo, jalankan:
+
+   ```sh
+   npm install
+   npm test
+   npm start
+   ```
+
+4. Buka `http://localhost:3000/` untuk toko dan `http://localhost:3000/owner` untuk inbox owner. Ganti port melalui `PORT` bila diperlukan.
+
+`npm start` menjalankan web dan bot di satu runtime lokal; jika env Telegram polling lengkap, agen Telegram ikut menyala. `npm run start:web` menjalankan website saja; `npm run start:bot` menjalankan bot saja. Saat bot meminta pairing, buka inbox owner, login, lalu tekan **Tampilkan kode pairing**. Kode hanya tampil sekali dan cepat kedaluwarsa; jangan bagikan. Setelah pairing, pertahankan folder `data/` agar sesi bot, chat, dan file tidak hilang. Jangan menaruh key di perintah WhatsApp; bila key pernah terkirim, rotasi melalui penyedia dan bersihkan salinan/backup chat bila tersedia.
+
+## Yang aktif sekarang
+
+- **Chat dua arah:** pelanggan dapat chat lewat browser, owner membalas dari `/owner`. Identitas tidak dibatasi nomor telepon dan website tidak meminta nama/email. Riwayat tersimpan lokal di server.
+- **Pesanan:** Bot WhatsApp Rp6.000/25 hari dan Bot Telegram Rp4.000/25 hari ditampilkan sebagai harga draft. Durasi yang diterima 1–365 hari; harga durasi selain 25 hari harus disepakati owner.
+- **DANA/GoPay:** nomor 085194654911 ditampilkan, tetapi pembayaran belum terhubung ke gateway. Owner memeriksa transfer dan mengubah status pesanan secara manual. Persetujuan tidak mengaktifkan atau memasang bot otomatis.
+- **Bukti transfer:** opsional, JPEG/PNG/WebP maksimal 1 MB, signature gambar diverifikasi. File tersimpan di `data/uploads/`, tidak bisa diunduh publik; hanya owner atau pemilik chat dengan token dapat membukanya. Pengguna dapat menghapus chat, pesanan, dan lampiran terkait.
+- **Pengunduh:** `.play <tautan>`, `.mp3 <tautan>`, dan `.tt <tautan>` di WhatsApp; Telegram punya `/play`, `/mp3`, `/tt`. Layanan NaZe opsional dicoba lebih dulu, lalu pengunduh lokal perlu `yt-dlp` (MP3/video butuh `ffmpeg`). Sumber YouTube/TikTok/X; hanya unduh konten yang berhak kamu simpan. Batas proses 80 MB, tapi trial 2 GB RAM sebaiknya uji satu item kecil saja.
+- **AI umum:** `.ai` di WhatsApp dan agen Telegram memakai slot provider yang tersedia, urutannya Gemini → Groq → OpenRouter. Isi satu provider saja juga cukup. Key kosong dilewati; slot aktif yang kosong diganti slot terisi pertama untuk provider itu. `.aim` dan `.aic` khusus memakai DKEY, terpisah dari tiga provider tersebut. Tidak ada perpindahan key otomatis untuk menghindari kuota: respons 429 menghentikan permintaan, sedangkan provider lain dicoba otomatis hanya untuk gangguan jaringan/HTTP 5xx. Pelanggan tidak melihat nama provider atau key.
+- **Owner-only key management:** di chat pribadi nomor owner, `.o` atau `.aw` menampilkan panel; `.list key` menunjukkan status/versi tersamarkan, bukan key penuh. Provider: `1=Gemini`, `2=Groq`, `3=OpenRouter`; slot key 1–5. Set key hanya langsung ke `.env` privat atau environment panel, jangan pernah kirim key via WhatsApp. `.usekey-1-2` memilih slot yang sudah dikonfigurasi, `.useprovider-1` memilih backend Gemini, dan `.useprovider-auto` mengaktifkan pemilihan otomatis. Perintah key melalui chat ditolak dan tidak menyimpan secret. Key tidak dicetak di balasan atau log. Pergantian key tidak otomatis untuk menghindari batas kuota.
+- **Halaman dan API owner:** password owner, cookie HTTP-only, CSRF guard untuk mutasi, rate limit, dan pairing code sementara yang hanya bisa dilihat lewat inbox owner.
+
+## Belum aktif, jangan dianggap sudah dijual sebagai fitur langsung
+
+- Paket rencana: Free = 20 unduhan + Gemini; Pro = 50 unduhan + Gemini/OpenRouter pilihan, harga belum ditetapkan. Kuota per pelanggan, pemilihan paket, pembayaran/aktivasi otomatis, dan isolasi multi-pelanggan belum dibuat.
+- Target kapasitas DKEY 1 user atau 10+ user dengan jarak 30 detik belum menjadi aturan runtime yang diuji.
+- Kode demo `RB-DEMO-` dan onboarding setelah persetujuan owner (nomor WhatsApp format internasional `+62…` dan nama bot) belum menghasilkan aktivasi otomatis. Owner harus melanjutkan setup secara manual.
+- API key belum otomatis disediakan. AI umum baru berjalan setelah owner menyiapkan setidaknya satu provider key yang valid; DKEY hanya melayani `.aim`/`.aic`.
+- **Telegram owner-agent:** tersedia polling untuk Pterodactyl/Node persisten dan webhook Vercel opsional. Fitur owner: chat AI natural, waktu WIB, cek website publik, baca file raw GitHub publik, menu/status, provider/key status tersamar, pencarian web/YouTube, unduh media, cuaca BMKG, terjemahan, kamus, game, generate gambar, sticker/olah foto-video, serta kontrol grup saat bot dan owner admin. Fitur media butuh ffmpeg/yt-dlp; unduhan Telegram diproses lokal/layanan eksternal dan batas file Telegram sekitar 20 MB untuk input, 50 MB untuk kirim. `.play` memakai LRCLIB untuk mencari LRC tersinkron dan hanya mengirim bila timestamp tersedia. AI/media tetap butuh layanan dan koneksi luar. State game/aturan grup tersimpan di proses/folder `data/` pada host persisten. Gmail, kendali Chrome, akses GitHub privat, moderasi desahan otomatis, serta pemulihan deskripsi grup belum tersedia. Belum ada token nyata yang dipasang atau uji koneksi live.
+
+## Slot provider dan update key
+
+Template semua variable ada di [`.env.example`](.env.example). Untuk server Pterodactyl, salin nama variable itu ke Startup / Environment Variables; untuk VPS lokal, salin `.env.example` menjadi `.env`. Nilai key tetap kosong pada GitHub. Gemini punya `AI_GEMINI_BASE_URL` (default URL resmi) dan slot `AI_GEMINI_KEY_1` sampai `_5`; isi base URL hanya jika memang memakai gateway HTTPS tepercaya. Nama slot:
+
+- Gemini: `AI_GEMINI_KEY_1` sampai `AI_GEMINI_KEY_5`
+- Groq: `AI_GROQ_KEY_1` sampai `AI_GROQ_KEY_5`
+- OpenRouter: `AI_OPENROUTER_KEY_1` sampai `AI_OPENROUTER_KEY_5`
+
+Set `DEFAULT_AI_PROVIDER=auto`. Boleh isi Gemini saja, Groq saja, OpenRouter saja, atau gabungan. Slot 2–5 langsung dapat dipakai; slot kosong dilewati. Setelah menambah/mengganti key di panel server, simpan lalu restart server. Pilih slot aktif di WhatsApp owner dengan `.usekey-1-2` (angka pertama 1=Gemini, 2=Groq, 3=OpenRouter; angka kedua slot 1–5) atau Telegram `/usekey-1-2`. `.keys` / `.list key` menunjukkan status slot dan, di WhatsApp, bentuk key yang disamarkan, tidak pernah key penuh. Jangan masukkan key ke website, chat, atau GitHub. Provider 429 tidak otomatis dialihkan ke akun/key lain.
+
+Untuk Telegram pada Pterodactyl, masukkan `TELEGRAM_BOT_TOKEN`, `OWNER_CHAT_ID` (angka chat ID owner), dan `TELEGRAM_MODE=polling` ke Startup/Environment Variables; `npm start` akan menjalankan agen lewat long polling tanpa domain Telegram. Untuk webhook Vercel, pilih `TELEGRAM_MODE=webhook`, isi `TELEGRAM_WEBHOOK_SECRET`, daftarkan URL `https://<domain>/api/telegram/webhook`; route monitor 6-jam perlu `MONITOR_URL` dan `CRON_SECRET`. Jangan aktifkan polling dan webhook bersamaan pada satu token. Baileys WhatsApp **tidak berjalan sebagai proses persisten di Vercel**; untuk semua fitur gunakan Pterodactyl/Node host persisten.
+
+## Spek server
+
+Ringkasan sizing dan dependensi ada di [`docs/SERVER-SPECS.md`](docs/SERVER-SPECS.md). Rekomendasi gabungan website + WA + Telegram + olah media: **4 vCPU, RAM 8 GB, NVMe 40–60 GB, dan transfer 1 TB/bulan+**. Minimum uji ringan: 2 vCPU/4 GB/25 GB. Fitur video/download pakai layanan NaZe opsional (`NAZE_API_KEY`) lalu fallback ke `yt-dlp`; konversi MP3/video perlu `ffmpeg`, Python 3 dan `yt-dlp`. Panduan panel ada di [`docs/INSTALL-PTERODACTYL.md`](docs/INSTALL-PTERODACTYL.md); skrip Termux ada di `scripts/install-termux-media.sh`.
+
+## Pindah nanti ke panel Pterodactyl
+
+Repo ini dirancang untuk container Node.js 22+. Unggah/clone **repo yang sama**, set startup command `npm start`, set `PORT` sesuai allocation panel, dan masukkan variable dari `.env.example` melalui Environment/Startup panel (jangan upload `.env`). Pastikan container mengizinkan outbound internet untuk koneksi WhatsApp dan AI. Sediakan volume persisten untuk seluruh `data/` dan batasi aksesnya. Set `NODE_ENV=production`; aktifkan `COOKIE_SECURE=true` hanya setelah HTTPS/TLS aktif. Lakukan backup terenkripsi dan jangan jalankan dua salinan bot dengan sesi yang sama.
+
+Di komputer lokal, web dan bot dapat dicoba langsung. Agar pelanggan lain bisa mengakses dari internet, perlu host yang menyala serta domain/HTTPS atau reverse proxy; GitHub Pages tidak menjalankan API, chat, upload, atau bot. Website statis dapat dipasang di Vercel, tetapi backend pesanan/chat berbasis disk di repo ini perlu host Node persisten atau database sebelum dipakai publik di Vercel. Pengujian di sini tidak menghubungkan nomor WhatsApp, key API nyata, pembayaran, atau provider AI sungguhan.
+
+Baileys adalah library tidak resmi yang memakai sesi WhatsApp Web; perubahan WhatsApp dapat memutus koneksi atau perlu pairing ulang. Ini bukan WhatsApp Business Platform resmi dan tidak menjamin uptime. Tes pairing dan semua koneksi eksternal harus dilakukan lagi di host tujuan.
+
+## Data & privasi
+
+Chat, pesanan, dan gambar disimpan di disk server tanpa enkripsi aplikasi. Token browser disimpan di localStorage dan hanya memberi akses ke chat tersebut; owner memakai password dan cookie HTTP-only. Data tetap ada sampai dihapus manual. Jangan kirim data sensitif. Untuk layanan publik sungguhan, tambahkan kebijakan retensi/penghapusan, database backup aman, HTTPS, proteksi abuse, dan pembatasan/retensi log.

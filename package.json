@@ -1,0 +1,27 @@
+{
+  "name": "nila-store",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Nila Store, private owner inbox, WhatsApp bot, and owner-only Telegram webhook agent in one Node.js repository.",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "bot"
+  ],
+  "scripts": {
+    "start": "node scripts/start-all.js",
+    "start:web": "node server.js",
+    "start:bot": "node bot/src/index.js",
+    "start:telegram": "node telegram/poller.js",
+    "test": "npm run check:web && npm --workspace bot run check",
+    "check:web": "node --check server.js && node --check scripts/start-all.js && node --check public/app.js && node --check public/owner.js && node --check telegram/agent.js && node --check telegram/state.js && node --check telegram/poller.js && node --check telegram/agent.test.js && node --check api/telegram/webhook.js && node --check api/telegram/monitor.js && node --check api/telegram/webhook.test.js && node --test --test-concurrency=1 test/*.test.js telegram/*.test.js api/telegram/*.test.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "helmet": "^8.1.0",
+    "multer": "^2.0.2"
+  }
+}
