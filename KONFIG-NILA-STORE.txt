@@ -55,13 +55,16 @@ Provider HTTP 429 tidak boleh memicu rotasi key untuk mengakali kuota.
 ============================================================
 
 Pilih jenis bot: WhatsApp atau Telegram.
-Biaya layanan per pesanan (draft): Rp129
+Biaya layanan per pesanan: Rp129 (sesuai rancangan checkout yang diminta).
+Masa aktif harga dasar bot: 25 hari (harga draft).
+Harga bot WhatsApp: Rp6.000 / 25 hari.
+Harga bot Telegram: Rp5.000 / 25 hari.
 
 Paket Free:
 - Add-on paket: Rp0
 - Kuota downloader: 20 kali
 - Durasi sesi AI: 1 jam
-- Biaya bot dasar: tetap perlu ditentukan apakah dikenakan atau gratis.
+- Biaya bot dasar tetap berlaku: WhatsApp Rp6.000 atau Telegram Rp5.000.
 
 Paket Standard:
 - Add-on paket: Rp3.000
@@ -81,19 +84,16 @@ Paket Ultra:
 - Durasi sesi AI: 7 jam
 - Harga add-on: BELUM DIISI. Jangan tampilkan tombol bayar sebelum harga ditetapkan.
 
-Biaya bot dasar / masa aktif layanan (cek dan isi sebelum penjualan):
-Harga bot WhatsApp: Rp__________
-Harga bot Telegram: Rp__________
-Masa aktif langganan bot: ______ hari
-Biaya layanan Rp129 berlaku: [ ] per pesanan  [ ] lainnya: __________
-Harga add-on Ultra: Rp__________
+Yang sudah ditetapkan untuk draft: WA Rp6.000/25 hari, Telegram Rp5.000/25 hari, biaya layanan Rp129 per checkout.
+Masih perlu diputuskan: harga add-on Ultra: Rp__________
 Masa/aturan reset kuota downloader: ______________________________
-Aturan durasi AI 1/2/4/7 jam (durasi sesi atau reset berkala): ______________________________
+Durasi AI 1/2/4/7 jam itu sesi kontinu atau reset berkala: ______________________________
 
 Rumus total:
-Total = biaya bot dasar + add-on paket + biaya layanan.
-Jika ada komponen harga kosong, tampilkan "harga belum disetel" dan jangan lanjut ke pembayaran.
-Contoh hitungan di atas adalah draft, bukan invoice atau permintaan transfer.
+Total = harga dasar bot (WA Rp6.000 atau Telegram Rp5.000 untuk 25 hari) + add-on paket + Rp129.
+Draft total WA/TG: Free Rp6.129/Rp5.129; Standard Rp9.129/Rp8.129; Pro Rp12.129/Rp11.129.
+Ultra belum bisa dihitung sampai harga add-on ditetapkan.
+Semua angka ini harga draft, bukan invoice atau konfirmasi pembayaran.
 
 ============================================================
 3) DRAFT ALUR /start TELEGRAM
@@ -106,30 +106,27 @@ Contoh hitungan di atas adalah draft, bukan invoice atau permintaan transfer.
 5. Untuk layanan sungguhan, tampilkan QR yang dibuat dari integrasi pembayaran terverifikasi.
    Tombol "Sudah bayar" hanya boleh membuat status "menunggu verifikasi owner"; jangan menyatakan lunas otomatis tanpa bukti provider.
 6. Telegram user ID dapat diambil otomatis dari akun Telegram yang mengirim order.
-7. Setelah pembayaran diverifikasi, minta nama bot dan arahkan pemilik ke halaman setup HTTPS privat.
-8. Jangan minta atau simpan token bot melalui chat Telegram. Token adalah secret. Masukkan lewat halaman HTTPS privat/secret manager, tampilkan hanya status tersimpan, lalu hapus input sementara.
-9. Tombol ON/OFF/RESTART hanya boleh aktif jika backend benar-benar mengelola proses terisolasi per pelanggan. Tampilkan status proses nyata, bukan status demo yang mengaku bot hidup.
-10. Restart hanya setelah proses mati/crash atau saat user meminta restart; gunakan process manager dengan batas CPU/RAM dan audit log tanpa token.
-11. Saat kuota habis, beri tahu owner untuk menambah slot/key melalui panel privat. Jangan otomatis berpindah key ketika provider membalas HTTP 429.
-12. Tawarkan jumlah layanan hanya sesuai kapasitas nyata: slot/provider yang tidak dikonfigurasi tidak tersedia, jangan menjual kapasitas palsu.
+7. Setelah pembayaran diverifikasi, catat user ID Telegram otomatis, nama bot, paket, dan masa aktif. Nama bot saja boleh diminta lewat chat. Jangan minta password, token bot, atau API key melalui chat.
+8. Alur penjualan berjalan di Telegram bot: tombol untuk layanan/paket, ringkasan harga, status pesanan, dan bantuan. Owner bisa ngobrol santai/gaul, misalnya "tampilin daftar bot gue", "status bot toko", atau "restart bot X".
+9. Perintah berbahasa natural hanya boleh menjalankan aksi yang terdaftar. Tampilkan daftar/status untuk read-only; minta konfirmasi eksplisit sebelum restart/stop, perubahan akses, pembelian, atau tindakan berisiko. Jangan mengaku sudah menjalankan aksi sebelum hasil server nyata ada.
+10. Daftar bot dan kontrol pelanggan harus terisolasi: tiap user hanya melihat/mengendalikan instance yang jadi miliknya; owner bisa lihat semua. ON/OFF/RESTART hanya ketika process manager sungguhan terhubung dan melaporkan status nyata.
+11. Token bot pelanggan dimasukkan hanya melalui halaman setup HTTPS privat/secret manager setelah order diverifikasi, bukan chat Telegram. Simpan terenkripsi/di secret store, redaksi dari log, tampilkan hanya status tersimpan, dan sediakan rotasi/pencabutan.
+12. Gmail/YouTube: setiap pengguna menghubungkan akunnya sendiri lewat OAuth resmi, layar consent Google dan scope minimum untuk fitur yang diminta. Pisahkan izin/token antar-user, simpan token refresh terenkripsi, sediakan disconnect/revoke, dan jangan pernah minta password Google, OTP, atau token lewat chat.
+13. Saat kuota habis, beri tahu owner untuk menambah slot/key melalui panel privat. Jangan otomatis berpindah key ketika provider membalas HTTP 429.
+14. Tawarkan kapasitas sesuai bot yang benar-benar tersedia. Slot/provider kosong tidak tersedia; jangan menjual kapasitas palsu.
 
 ============================================================
 4) FIELD YANG PERLU DIISI SEBELUM CHECKOUT NYATA
 ============================================================
 
-Harga bot dasar WhatsApp:
-Harga bot dasar Telegram:
-Masa aktif paket (hari):
-Harga Ultra:
-Apakah Free tetap membayar biaya bot dasar:
-Aturan reset kuota downloader:
-Durasi AI dihitung sebagai sesi terus menerus atau reset berkala:
-Metode QR/payment gateway yang akan dipakai:
-URL/ID merchant QR (jangan tulis secret di sini):
-Status biaya Rp129: per order atau aturan lain:
+Harga dasar WA Rp6.000/25 hari dan Telegram Rp5.000/25 hari sudah diisi.
+Harga add-on Ultra: Rp__________
+Aturan reset kuota downloader: ______________________________
+Durasi AI dihitung sebagai sesi terus menerus atau reset berkala: ______________________________
+Payment gateway/merchant yang akan membuat QR dinamis: ______________________________
+Status integrasi verifikasi pembayaran/webhook: belum ada; pilih provider dan lengkapi setup privat.
+Owner Telegram numeric chat ID (isi di env privat, bukan file/chat): OWNER_CHAT_ID=
+Token bot Telegram Nila Store (isi di env privat saja): TELEGRAM_BOT_TOKEN=
 
 KETERBATASAN SAAT INI
-Website dan bot yang ada bukan layanan hosting multi-pelanggan. Pembelian, QR otomatis,
-penyimpanan token pelanggan, pembuatan bot pelanggan, serta panel ON/OFF/RESTART belum
-tersambung. Jangan menjual alur tersebut sebagai fitur aktif sebelum backend pembayaran,
-secret storage, provisioning, isolasi proses, status nyata, dan tes end-to-end selesai.
+Website saat ini hanya menerima permintaan pesanan manual, bukan checkout Telegram otomatis. Bot Telegram sekarang agen owner-only; flow pelanggan /start untuk jualan, QR dinamis/verifikasi pembayaran, daftar dan provisioning bot per pelanggan, kontrol proses, dan OAuth Gmail/YouTube belum tersambung. Jangan anggap layanan itu live sebelum payment provider, database order, OAuth consent, secret storage, isolasi user, process manager, dan tes end-to-end tersedia.

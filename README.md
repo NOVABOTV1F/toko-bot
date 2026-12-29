@@ -23,7 +23,7 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 ## Yang aktif sekarang
 
 - **Chat dua arah:** pelanggan dapat chat lewat browser, owner membalas dari `/owner`. Identitas tidak dibatasi nomor telepon dan website tidak meminta nama/email. Riwayat tersimpan lokal di server.
-- **Pesanan:** Bot WhatsApp Rp6.000/25 hari dan Bot Telegram Rp4.000/25 hari ditampilkan sebagai harga draft. Durasi yang diterima 1–365 hari; harga durasi selain 25 hari harus disepakati owner.
+- **Pesanan:** Bot WhatsApp Rp6.000/25 hari dan Bot Telegram Rp5.000/25 hari ditampilkan sebagai harga draft. Durasi yang diterima 1–365 hari; harga durasi selain 25 hari harus disepakati owner.
 - **DANA/GoPay:** nomor 085194654911 ditampilkan, tetapi pembayaran belum terhubung ke gateway. Owner memeriksa transfer dan mengubah status pesanan secara manual. Persetujuan tidak mengaktifkan atau memasang bot otomatis.
 - **Bukti transfer:** opsional, JPEG/PNG/WebP maksimal 1 MB, signature gambar diverifikasi. File tersimpan di `data/uploads/`, tidak bisa diunduh publik; hanya owner atau pemilik chat dengan token dapat membukanya. Pengguna dapat menghapus chat, pesanan, dan lampiran terkait.
 - **Pengunduh:** `.play <tautan>`, `.mp3 <tautan>`, dan `.tt <tautan>` di WhatsApp; Telegram punya `/play`, `/mp3`, `/tt`. Layanan NaZe opsional dicoba lebih dulu, lalu pengunduh lokal perlu `yt-dlp` (MP3/video butuh `ffmpeg`). Sumber YouTube/TikTok/X; hanya unduh konten yang berhak kamu simpan. Batas proses 80 MB, tapi trial 2 GB RAM sebaiknya uji satu item kecil saja.
@@ -33,11 +33,11 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 
 ## Belum aktif, jangan dianggap sudah dijual sebagai fitur langsung
 
-- Paket draft terbaru ada di [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt): Free 20, Standard 60, Pro 120, Ultra tanpa kuota internal; sesi AI 1/2/4/7 jam. Ini spesifikasi saja, belum ada alur `/start` publik, QR pembayaran, kuota per pelanggan, provisioning, atau isolasi multi-pelanggan.
+- Paket draft terbaru ada di [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt): Free 20, Standard 60, Pro 120, Ultra tanpa kuota internal; sesi AI 1/2/4/7 jam. Ini spesifikasi saja, belum ada alur `/start` jualan bagi pelanggan, QR pembayaran, kuota per pelanggan, provisioning, atau isolasi multi-pelanggan.
 - Target kapasitas DKEY 1 user atau 10+ user dengan jarak 30 detik belum menjadi aturan runtime yang diuji.
 - Kode demo `RB-DEMO-` dan onboarding setelah persetujuan owner (nomor WhatsApp format internasional `+62…` dan nama bot) belum menghasilkan aktivasi otomatis. Owner harus melanjutkan setup secara manual.
 - API key belum otomatis disediakan. AI umum baru berjalan setelah owner menyiapkan setidaknya satu provider key yang valid; DKEY hanya melayani `.aim`/`.aic`.
-- **Telegram owner-agent:** tersedia polling untuk Pterodactyl/Node persisten dan webhook Vercel opsional. Fitur owner: chat AI natural, waktu WIB, cek website publik, baca file raw GitHub publik, menu/status, provider/key status tersamar, pencarian web/YouTube, unduh media, cuaca BMKG, terjemahan, kamus, game, generate gambar, sticker/olah foto-video, serta kontrol grup saat bot dan owner admin. Fitur media butuh ffmpeg/yt-dlp; unduhan Telegram diproses lokal/layanan eksternal dan batas file Telegram sekitar 20 MB untuk input, 50 MB untuk kirim. `.play` memakai LRCLIB untuk mencari LRC tersinkron dan hanya mengirim bila timestamp tersedia. AI/media tetap butuh layanan dan koneksi luar. State game/aturan grup tersimpan di proses/folder `data/` pada host persisten. Gmail, kendali Chrome, akses GitHub privat, moderasi desahan otomatis, serta pemulihan deskripsi grup belum tersedia. Belum ada token nyata yang dipasang atau uji koneksi live.
+- **Telegram owner-agent:** tersedia polling untuk Pterodactyl/Node persisten dan webhook Vercel opsional. Fitur owner: chat AI natural, waktu WIB, cek website publik, baca file raw GitHub publik, menu/status, provider/key status tersamar, pencarian web/YouTube, unduh media, cuaca BMKG, terjemahan, kamus, game, generate gambar, sticker/olah foto-video, serta kontrol grup saat bot dan owner admin. Fitur media butuh ffmpeg/yt-dlp; unduhan Telegram diproses lokal/layanan eksternal dan batas file Telegram sekitar 20 MB untuk input, 50 MB untuk kirim. `.play` memakai LRCLIB untuk mencari LRC tersinkron dan hanya mengirim bila timestamp tersedia. AI/media tetap butuh layanan dan koneksi luar. State game/aturan grup tersimpan di proses/folder `data/` pada host persisten. Gmail/YouTube OAuth per pengguna, kendali Chrome, akses GitHub privat, moderasi desahan otomatis, serta pemulihan deskripsi grup belum tersedia. Belum ada token nyata yang dipasang atau uji koneksi live.
 
 ## Slot provider dan update key
 
@@ -70,4 +70,4 @@ Chat, pesanan, dan gambar disimpan di disk server tanpa enkripsi aplikasi. Token
 
 ## Draft paket Telegram
 
-File [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt) berisi template editable URL/key slot 1–3 untuk Gemini, Groq, OpenRouter, paket, rumus biaya, dan urutan onboarding. QR serta harga yang belum disepakati tetap placeholder. Bot token pelanggan tidak boleh dikirim lewat chat; ON/OFF/RESTART baru layak diaktifkan setelah ada backend proses multi-tenant yang benar-benar mengelola dan melaporkan proses.
+File [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt) berisi template editable URL/key slot 1–3, paket, harga draft WA Rp6.000 dan Telegram Rp5.000 per 25 hari, rumus biaya, aturan akses dan rencana OAuth. Harga Ultra dan integrasi QR tetap belum disetel. Bot token pelanggan tidak boleh dikirim lewat chat; ON/OFF/RESTART baru layak diaktifkan setelah ada backend proses multi-tenant yang benar-benar mengelola dan melaporkan proses.

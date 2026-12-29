@@ -1,7 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 const state = { chat: null, online: false, polling: null };
 const statusText = { menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui owner secara manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual' };
-const price = { whatsapp: 6000, telegram: 4000 };
+const price = { whatsapp: 6000, telegram: 5000 };
 
 function money(value) { return new Intl.NumberFormat('id-ID').format(value); }
 function esc(text) { return String(text ?? ''); }

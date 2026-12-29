@@ -76,7 +76,7 @@ test('customer deletion removes its chat, order, and uploaded file', async (t) =
   const { base, dataDir } = await fixture(t); const chat = await createChat(base);
   const form = new FormData(); form.set('plan', 'telegram'); form.set('days', '25'); form.set('wallet', 'GoPay');
   const png = new Uint8Array([137,80,78,71,13,10,26,10,0,0,0,0]); form.set('proof', new Blob([png], { type: 'image/png' }), 'proof.png');
-  const created = await fetch(`${base}/api/conversations/${chat.id}/orders`, { method: 'POST', headers: { Authorization: `Bearer ${chat.token}` }, body: form }); assert.equal(created.status, 201);
+  const created = await fetch(`${base}/api/conversations/${chat.id}/orders`, { method: 'POST', headers: { Authorization: `Bearer ${chat.token}` }, body: form }); assert.equal(created.status, 201); assert.equal((await json(created)).priceIDR, 5000);
   const removed = await fetch(`${base}/api/conversations/${chat.id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${chat.token}` } }); assert.equal(removed.status, 204);
   assert.equal((await fetch(`${base}/api/conversations/${chat.id}/messages`, { headers: { Authorization: `Bearer ${chat.token}` } })).status, 404);
   const data = JSON.parse(await fs.readFile(path.join(dataDir, 'store.json'), 'utf8')); assert.equal(data.orders.length, 0); assert.equal(data.attachments.length, 0);

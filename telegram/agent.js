@@ -5,7 +5,7 @@ import { getTelegramGroup, setTelegramGroup } from './state.js';
 const MAX_REPLY = 4000;
 const MAX_PAGE = 1_000_000;
 const MAX_TELEGRAM_FILE = 20 * 1024 * 1024;
-const SYSTEM_PROMPT = 'Kamu agen AI pribadi Telegram. Jawab natural dan ringkas. Tools yang tersedia terbatas pada cek website via perintah “cek website <URL>”, baca file raw GitHub via “baca github <raw URL>”, dan cek waktu WIB via pertanyaan waktu. Jangan mengaku sudah melakukan tool jika belum. Akses hanya untuk owner.';
+const SYSTEM_PROMPT = 'Kamu agen AI pribadi Telegram. Jawab dalam bahasa Indonesia santai/gaul yang natural, ringkas, ramah, dan tetap jelas; ikuti gaya bahasa user tanpa berlebihan. Tools yang tersedia terbatas pada cek website via perintah “cek website <URL>”, baca file raw GitHub via “baca github <raw URL>”, dan cek waktu WIB via pertanyaan waktu. Jangan mengaku sudah melakukan tool jika belum. Akses hanya untuk owner.';
 const history = new Map();
 const moderationCounts = new Map();
 const mediaCommands = new Set(['play','mp3','tt','hd','hdv','sa','brat','bratpjg','genefoto']);

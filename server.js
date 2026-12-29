@@ -10,7 +10,7 @@ import multer from 'multer';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_UPLOAD = 1024 * 1024;
-const PLAN_PRICE = Object.freeze({ whatsapp: 6000, telegram: 4000 });
+const PLAN_PRICE = Object.freeze({ whatsapp: 6000, telegram: 5000 });
 const PLAN_LABEL = Object.freeze({ whatsapp: 'Bot WhatsApp', telegram: 'Bot Telegram' });
 const WALLET_LABEL = Object.freeze({ DANA: 'DANA', GoPay: 'GoPay' });
 const ORDER_STATUSES = Object.freeze({
