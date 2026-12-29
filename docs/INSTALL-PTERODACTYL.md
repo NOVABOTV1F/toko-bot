@@ -5,7 +5,7 @@ Semua source ada di satu repo. Gunakan Node.js 22+, storage persisten, dan janga
 ## 1. Unggah source
 
 1. Dari repo GitHub `NOVABOTV1F/toko-bot`, unduh source melalui **Code → Download ZIP** (atau clone repo dari panel bila tersedia).
-2. Upload dan extract isi ZIP ke folder server. Pastikan `package.json`, `package-lock.json`, `server.js`, folder `bot/`, dan folder `telegram/` ada di folder kerja root.
+2. ZIP GitHub membungkus file di folder `toko-bot-main/`. Upload isi folder itu ke root server, atau jika dibiarkan sebagai subfolder, awali perintah install/start dengan `cd toko-bot-main &&`. Pastikan `package.json`, `package-lock.json`, `server.js`, folder `bot/`, dan folder `telegram/` berada di working directory yang dipakai startup.
 3. Pilih egg/image Node.js 22+. Untuk downloader lokal, image harus menyediakan Python 3, `yt-dlp`, dan `ffmpeg` juga. Tanpa itu, fungsi media lokal akan menolak proses dengan pesan dependency belum tersedia.
 
 ## 2. Startup dan dependency
