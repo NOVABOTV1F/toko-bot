@@ -1,6 +1,6 @@
-# Nila Store + WhatsApp bot
+# Toko Digital Lina + WhatsApp bot
 
-Website Nila Store dan bot WhatsApp berada dalam satu repo Node.js yang sama. Website punya katalog, permintaan pesanan, chat pelanggan ↔ owner, inbox owner, dan unggahan bukti transfer yang disimpan lokal. Bot WhatsApp Baileys berada di `bot/`. Server web dan bot dijalankan sebagai dua proses dari satu folder repo; tidak perlu memindahkan source ke repo lain.
+Website Toko Digital Lina dan bot WhatsApp berada dalam satu repo Node.js yang sama. Website punya katalog, permintaan pesanan, chat pelanggan ↔ owner, inbox owner, dan unggahan bukti transfer yang disimpan lokal. Bot WhatsApp Baileys berada di `bot/`. Server web dan bot dijalankan sebagai dua proses dari satu folder repo; tidak perlu memindahkan source ke repo lain.
 
 ## Jalankan sekarang di komputer sendiri
 
@@ -23,7 +23,7 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 ## Yang aktif sekarang
 
 - **Chat dua arah:** pelanggan dapat chat lewat browser, owner membalas dari `/owner`. Identitas tidak dibatasi nomor telepon dan website tidak meminta nama/email. Riwayat tersimpan lokal di server.
-- **Pesanan:** Bot WhatsApp Rp6.000/25 hari dan Bot Telegram Rp5.000/25 hari ditampilkan sebagai harga draft. Durasi yang diterima 1–365 hari; harga durasi selain 25 hari harus disepakati owner.
+- **Pesanan:** Bot WhatsApp Rp6.000/25 hari dan Bot Telegram Rp5.000/25 hari. Total checkout website menghitung add-on Free Rp0, Standard Rp3.000, Pro Rp6.000, Ultra Rp8.000 dan biaya layanan Rp129. Paket berlaku 25 hari; harga durasi selain 25 hari harus disepakati owner. Nominal checkout adalah draft dan pembayaran tetap diverifikasi manual.
 - **DANA/GoPay:** nomor 085194654911 ditampilkan, tetapi pembayaran belum terhubung ke gateway. Owner memeriksa transfer dan mengubah status pesanan secara manual. Persetujuan tidak mengaktifkan atau memasang bot otomatis.
 - **Bukti transfer:** opsional, JPEG/PNG/WebP maksimal 1 MB, signature gambar diverifikasi. File tersimpan di `data/uploads/`, tidak bisa diunduh publik; hanya owner atau pemilik chat dengan token dapat membukanya. Pengguna dapat menghapus chat, pesanan, dan lampiran terkait.
 - **Pengunduh:** `.play <tautan>`, `.mp3 <tautan>`, dan `.tt <tautan>` di WhatsApp; Telegram punya `/play`, `/mp3`, `/tt`. Layanan NaZe opsional dicoba lebih dulu, lalu pengunduh lokal perlu `yt-dlp` (MP3/video butuh `ffmpeg`). Sumber YouTube/TikTok/X; hanya unduh konten yang berhak kamu simpan. Batas proses 80 MB, tapi trial 2 GB RAM sebaiknya uji satu item kecil saja.
@@ -70,4 +70,13 @@ Chat, pesanan, dan gambar disimpan di disk server tanpa enkripsi aplikasi. Token
 
 ## Draft paket Telegram
 
-File [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt) berisi template editable URL/key slot 1–3, paket, harga draft WA Rp6.000 dan Telegram Rp5.000 per 25 hari, rumus biaya, aturan akses dan rencana OAuth. Harga Ultra dan integrasi QR tetap belum disetel. Bot token pelanggan tidak boleh dikirim lewat chat; ON/OFF/RESTART baru layak diaktifkan setelah ada backend proses multi-tenant yang benar-benar mengelola dan melaporkan proses.
+File [`KONFIG-NILA-STORE.txt`](KONFIG-NILA-STORE.txt) berisi template editable provider, harga/paket Lina, aturan masa/durasi AI, hasil riset reset rate-limit API, dan cara menghubungkan website statis ke backend. Harga Ultra Rp8.000 sudah disetel sebagai add-on; file QR `public/allpayment.png` harus diunggah manual dan QR statis tidak memverifikasi nominal. Bot token pelanggan tidak boleh dikirim lewat chat; ON/OFF/RESTART baru layak diaktifkan setelah ada backend proses multi-tenant yang benar-benar mengelola dan melaporkan proses.
+
+
+## Hosting website dan backend terpisah
+
+Jalankan `npm run build:static` untuk membuat `dist/` berisi website statis; set `window.TOKO_CONFIG.apiBase` di `public/config.js` ke origin backend HTTPS sebelum build, lalu unggah `dist/` ke host statis. Di server Node/Pterodactyl, set `WEB_ORIGINS` ke origin website yang persis, gunakan HTTPS/reverse proxy, dan pertahankan `data/` pada volume persistent. Jika berada pada origin yang sama, biarkan `apiBase` kosong. Upload QR milik owner sebagai `public/allpayment.png`; belum ada file QR atau pembayaran gateway di repo. CORS allowlist menjaga API tidak terbuka untuk sembarang website.
+
+Checkout website menerima paket Free/Standard/Pro/Ultra dan menghitung total nominal draft untuk masa 25 hari. QR statis hanya ditampilkan, pembeli harus memasukkan nominal sendiri, dan status tetap menunggu verifikasi manual. Alur beli di Telegram, multi-user bot registry, auto payment verification, dan dynamic session enforcement belum live. Telegram private owner-agent kini menyimpan ringkasan teks terbaru dan arsip hasil /search dengan timestamp/elapsed aktual; /riset-terakhir melihat arsip, /lupamemori menghapusnya. Untuk salinan ke channel, isi `RESEARCH_CHANNEL_ID` dan beri bot izin kirim. Fitur ini belum mengirim hasil ke user ID lain.
+
+Durasi AI bertarget menyesuaikan beban sesi sesuai tabel di file konfigurasi, bukan reset kuota provider; perubahan ini belum diterapkan ke enforcement sesi pelanggan. Detail resmi reset provider ditulis di `KONFIG-NILA-STORE.txt`; batas tiap akun/model dapat berubah dan harus diverifikasi lewat header/API provider.

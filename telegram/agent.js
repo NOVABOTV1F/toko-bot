@@ -1,6 +1,6 @@
 import { isIP } from 'node:net';
 import { askAI, askDkey, selectedAIProvider } from '../bot/src/ai.js';
-import { getTelegramGroup, setTelegramGroup } from './state.js';
+import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramResearch, saveTelegramResearch, setTelegramGroup, setTelegramMemory } from './state.js';
 
 const MAX_REPLY = 4000;
 const MAX_PAGE = 1_000_000;
@@ -50,12 +50,15 @@ function commandOf(text) {
   const match = String(text || '').trim().match(/^[./]([a-zA-Z0-9_+.-]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
   return match ? { name: match[1].toLowerCase(), arg: (match[2] || '').trim() } : null;
 }
-function remember(key, role, content) {
+async function remember(key, role, content, persist = false) {
   const rows = history.get(key) || [];
   rows.push({ role, content: String(content).slice(0, 4000) });
-  history.set(key, rows.slice(-8));
+  const compact = rows.slice(-8); history.set(key, compact);
+  if (persist) await setTelegramMemory(key, compact);
   if (history.size > 500) history.delete(history.keys().next().value);
 }
+function formatResearchTime(date) { return new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(date); }
+function formatElapsed(ms) { return ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} detik`; }
 function mathResult(expression) {
   const source = String(expression || '').replace(/\s+/g, '');
   const tokens = source.match(/\d+(?:\.\d+)?|[()+\-*/%]/g) || [];
@@ -67,7 +70,7 @@ function mathResult(expression) {
   const value = sum(); if (p !== tokens.length || !Number.isFinite(value)) throw Error('Ekspresi tidak valid.'); return value;
 }
 function menuText() {
-  return ['NILA STORE BOT · menu', '', 'AI: /ai, /aim, /aic', 'Owner: /o, /keys, /usekey-1-2, /useprovider-1, /useprovider-auto', 'Pencarian: /search, /ytscan, /ytmusicsearch', 'Media: /play (video + MP3 + LRC jika tersedia), /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Grup (owner-admin): /open, /close, /nolink on|off, /nohina on|off, /groupinfo, /linkgc', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
+  return ['TOKO DIGITAL LINA BOT · menu', '', 'AI: /ai, /aim, /aic', 'Owner: /o, /keys, /usekey-1-2, /useprovider-1, /useprovider-auto', 'Pencarian: /search, /ytscan, /ytmusicsearch', 'Media: /play (video + MP3 + LRC jika tersedia), /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Grup (owner-admin): /open, /close, /nolink on|off, /nohina on|off, /groupinfo, /linkgc', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
 }
 async function telegramCall(token, method, payload, fetchImpl) {
   if (!token) throw new Error('TELEGRAM_BOT_TOKEN belum disetel.');
@@ -116,13 +119,15 @@ async function weather(code, fetchImpl) {
   const location = data?.lokasi || {};
   return [`Cuaca BMKG: ${location.desa || location.kecamatan || value}`, ...rows.map(x => `${x.local_datetime || x.datetime || ''}: ${x.weather_desc || x.weather || '—'}, ${x.t || '—'}°C, kelembapan ${x.hu || '—'}%`) ].join('\n');
 }
-async function dispatch(command, { message, chatId, userId, env, sendMessage, sendMedia, fetchImpl, now }) {
+async function dispatch(command, { message, chatId, userId, env, sendMessage, sendMedia, fetchImpl, now, persistMemory = false }) {
   const { name, arg } = command;
   const quoted = message.reply_to_message || message;
   const replyTo = message.message_id;
   const respond = (text) => String(text).slice(0, MAX_REPLY);
   if (name === 'start') return respond(`Agen Telegram siap.\n${menuText()}`);
-  if (['o','aw','owner','menu_owner','menuowner'].includes(name)) { const {listAIKeySlots}=await import('../bot/src/private-keys.js'); return respond(`PANEL OWNER · ${env.BOT_NAME||'Nila Store'}\nBackend AI: ${env.DEFAULT_AI_PROVIDER||'auto'}\n${listAIKeySlots(env).map(p=>`${p.label}: ${p.slots.filter(x=>x.configured).length}/5 key tersetel`).join('\n')}\n\nKey tidak pernah ditampilkan atau diterima lewat chat. Ubah langsung di .env/panel. Perintah: /keys, /usekey-1-2, /useprovider-1, /useprovider-auto.`); }
+  if (name === 'riset-terakhir' || name === 'researchlast') { const record = await getTelegramResearch(chatId); return record ? respond(`RISET TERAKHIR · ${record.query}\nMulai: ${formatResearchTime(new Date(record.startedAt))} WIB\nSelesai: ${formatResearchTime(new Date(record.completedAt))} WIB\nTotal nyata: ${formatElapsed(record.elapsedMs)}\n\n${record.details}`) : respond('Belum ada arsip riset tersimpan di chat ini.'); }
+  if (name === 'lupamemori' || name === 'forgetmemory') { await clearTelegramMemory(chatId); history.delete(String(chatId)); return respond('Backup ringkasan teks dan arsip riset chat pribadi ini sudah dihapus dari data lokal bot.'); }
+  if (['o','aw','owner','menu_owner','menuowner'].includes(name)) { const {listAIKeySlots}=await import('../bot/src/private-keys.js'); return respond(`PANEL OWNER · ${env.BOT_NAME||'Toko Digital Lina'}\nBackend AI: ${env.DEFAULT_AI_PROVIDER||'auto'}\n${listAIKeySlots(env).map(p=>`${p.label}: ${p.slots.filter(x=>x.configured).length}/3 key tersetel`).join('\n')}\n\nKey tidak pernah ditampilkan atau diterima lewat chat. Ubah langsung di .env/panel. Perintah: /keys, /usekey-1-2, /useprovider-1, /useprovider-auto.`); }
   if (name === 'list' && arg.toLowerCase()==='key' || name==='keys') { const {listAIKeySlots,maskKey}=await import('../bot/src/private-keys.js'); return respond(listAIKeySlots(env).map(p=>`${p.number}. ${p.label}:\n${p.slots.map(x=>`  ${x.slot}${x.active?'*':''}: ${x.configured?'terpasang':'kosong'}`).join('\n')}`).join('\n')+'\nKey tidak ditampilkan. Atur key lewat .env/server panel.'); }
   if (/^usekey-\d+-\d+$/.test(name)) { const [,provider,slot]=name.match(/^usekey-(\d+)-(\d+)$/); try { const {setActiveAIKey}=await import('../bot/src/private-keys.js'); const result=await setActiveAIKey(provider,slot); return respond(`Slot ${result.slot} provider ${result.provider} dipilih.`); } catch(error) { return respond(error.message); } }
   if (/^useprovider-(?:auto|[1-3])$/.test(name)) { const provider=name.slice('useprovider-'.length); try { const {setDefaultAIProvider}=await import('../bot/src/private-keys.js'); const result=await setDefaultAIProvider(provider); return respond(`Provider default: ${result.label}.`); } catch(error) { return respond(error.message); } }
@@ -134,22 +139,34 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
     if (!arg) return respond('Format: /ai <pertanyaan>.');
     const key = String(chatId), rows = history.get(key) || [];
     const answer = await askAI(selectedAIProvider(), arg, rows);
-    remember(key, 'user', arg); remember(key, 'assistant', answer);
+    await remember(key, 'user', arg, persistMemory); await remember(key, 'assistant', answer, persistMemory);
     return respond(answer);
   }
   if (name === 'aim' || name === 'aic') return respond(await askDkey(arg));
   if (name === 'search' || name === 'ytscan' || name === 'ytmusicsearch') {
     if (!arg) return respond(`Format: /${name} <kata kunci>.`);
+    const startedMs = Date.now(), startedAt = new Date(startedMs).toISOString();
     try {
       const mod = await getExternalModules();
       const rows = name === 'search' ? await mod.googleSearch(arg, 8) : await mod.youtubeSearch(arg, name === 'ytmusicsearch' ? 20 : 15);
       if (!rows.length) throw new Error('Hasil pencarian kosong.');
-      return respond(rows.map((row, i) => `${i+1}. ${row.title}${row.channel ? ` · ${row.channel}` : ''}\n${row.url || `https://youtube.com/watch?v=${row.id}`}`).join('\n\n'));
-    } catch (error) { return respond(`${error.message || 'Pencarian gagal.'} Coba lagi nanti.`); }
+      const details = rows.map((row, i) => `${i+1}. ${row.title}${row.channel ? ` · ${row.channel}` : ''}\n${row.url || `https://youtube.com/watch?v=${row.id}`}`).join('\n\n');
+      const completedMs = Date.now(), completedAt = new Date(completedMs).toISOString(), elapsedMs = completedMs - startedMs;
+      let archive = '';
+      if (persistMemory) { try { await saveTelegramResearch(chatId, { query: arg, startedAt, completedAt, elapsedMs, details }); archive = '\nCatatan teks dan sumber tersimpan lokal.'; } catch { archive = '\nArsip lokal gagal disimpan.'; } }
+      const report = `RISET · ${arg}\nMulai: ${formatResearchTime(new Date(startedAt))} WIB\nSelesai: ${formatResearchTime(new Date(completedAt))} WIB\nTotal nyata: ${formatElapsed(elapsedMs)}\nSumber: ${rows.length}${archive}\n\n${details}`;
+      if (persistMemory && env.RESEARCH_CHANNEL_ID) { try { await sendMessage(env.RESEARCH_CHANNEL_ID, report); } catch { archive += '\nSalinan channel gagal dikirim; hasil tetap ada di chat ini.'; } }
+      return respond(archive.includes('gagal dikirim') ? `${report}${archive}` : report);
+    } catch (error) {
+      const completedMs = Date.now(), completedAt = new Date(completedMs).toISOString(), elapsedMs = completedMs - startedMs;
+      if (persistMemory) { try { await saveTelegramResearch(chatId, { query: arg, startedAt, completedAt, elapsedMs, details: `Riset gagal: ${error.message || 'pencarian gagal'}` }); } catch {} }
+      return respond(`RISET GAGAL · ${arg}\nMulai: ${formatResearchTime(new Date(startedAt))} WIB\nSelesai: ${formatResearchTime(new Date(completedAt))} WIB\nTotal nyata: ${formatElapsed(elapsedMs)}\n${error.message || 'Pencarian gagal.'} Coba lagi nanti.`);
+    }
   }
   if (name === 'play' || name === 'mp3' || name === 'tt') {
     if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
     try {
+      await send(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Hasil dikirim saat file siap; tanpa progress palsu.', { replyTo });
       const mod = await getExternalModules();
       const [video, audio] = await Promise.allSettled([
         name === 'mp3' ? Promise.resolve(null) : (async()=>{try{return await mod.downloadNazeVideo(arg);}catch{return mod.downloadLocalVideo(arg);}})(),
@@ -282,11 +299,12 @@ export async function handleTelegramUpdate(update, { env=process.env, sendMessag
   const text=String(message.text||message.caption||'').slice(0,12000);
   if(!text) return {ignored:true};
   const chatId=message.chat.id;
+  if (privateOwner && !history.has(String(chatId))) { const memory = await getTelegramMemory(chatId); history.set(String(chatId), memory.rows.map(({ role, content }) => ({ role, content }))); }
   const send=async(id,body,opts={})=>{ if(!sendMessage) return; await sendMessage(id,body,opts); };
   const command=commandOf(text);
   let answer;
   if(command) {
-    try { answer=await dispatch(command,{message,chatId,userId:message.from?.id||chatId,env,sendMessage:send,sendMedia,fetchImpl,now}); }
+    try { answer=await dispatch(command,{message,chatId,userId:message.from?.id||chatId,env,sendMessage:send,sendMedia,fetchImpl,now,persistMemory:privateOwner}); }
     catch(error) { answer=error?.message||'Perintah gagal dijalankan.'; }
   } else {
     try { answer=await runTool(text,fetchImpl,now); }
@@ -294,7 +312,7 @@ export async function handleTelegramUpdate(update, { env=process.env, sendMessag
     if(!answer) {
       const key=String(chatId), rows=history.get(key)||[];
       answer=await askAI(selectedAIProvider(),`${SYSTEM_PROMPT}\n\nPesan owner: ${text}`,rows);
-      remember(key,'user',text); remember(key,'assistant',answer);
+      await remember(key,'user',text,privateOwner); await remember(key,'assistant',answer,privateOwner);
     }
   }
   answer=String(answer||'Selesai.').slice(0,MAX_REPLY);

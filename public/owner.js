@@ -51,9 +51,9 @@ function renderOrders(orders) {
   if (!orders.length) { const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'Belum ada permintaan pesanan.'; box.append(empty); return; }
   for (const order of orders) {
     const card = document.createElement('article'); card.className = 'owner-order';
-    const head = document.createElement('div'); head.className = 'owner-order-head'; const title = document.createElement('h3'); title.textContent = `${order.plan === 'whatsapp' ? 'WhatsApp' : 'Telegram'} · ${order.days} hari`;
+    const head = document.createElement('div'); head.className = 'owner-order-head'; const title = document.createElement('h3'); title.textContent = `${order.plan === 'whatsapp' ? 'WhatsApp' : 'Telegram'} · ${(order.tier || 'free').toUpperCase()} · ${order.days} hari`;
     const short = document.createElement('span'); short.className = 'owner-muted'; short.textContent = order.id.slice(0, 8); head.append(title, short);
-    const meta = document.createElement('p'); meta.textContent = `${order.wallet} · ${order.priceIDR ? `Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (harga draft)` : 'harga perlu dikonfirmasi'} · ${time(order.createdAt)}`;
+    const meta = document.createElement('p'); meta.textContent = `${order.wallet} · ${order.priceIDR != null ? `Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (total draft)` : 'harga perlu dikonfirmasi'} · ${time(order.createdAt)}`;
     const status = document.createElement('select'); status.setAttribute('aria-label', `Status pesanan ${order.id.slice(0, 8)}`);
     for (const [value, label] of Object.entries(state.statuses)) { const option = document.createElement('option'); option.value = value; option.textContent = label; option.selected = value === order.status; status.append(option); }
     status.addEventListener('change', async () => {

@@ -11,6 +11,9 @@ const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_UPLOAD = 1024 * 1024;
 const PLAN_PRICE = Object.freeze({ whatsapp: 6000, telegram: 5000 });
+const TIER_ADDON = Object.freeze({ free: 0, standard: 3000, pro: 6000, ultra: 8000 });
+const TIER_LABEL = Object.freeze({ free: 'Free', standard: 'Standard', pro: 'Pro', ultra: 'Ultra' });
+const SERVICE_FEE = 129;
 const PLAN_LABEL = Object.freeze({ whatsapp: 'Bot WhatsApp', telegram: 'Bot Telegram' });
 const WALLET_LABEL = Object.freeze({ DANA: 'DANA', GoPay: 'GoPay' });
 const ORDER_STATUSES = Object.freeze({
@@ -93,7 +96,7 @@ function secureCookiesDefault() {
   return process.env.NODE_ENV === 'production';
 }
 
-export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPassword = process.env.OWNER_PASSWORD || '', secureCookies = secureCookiesDefault() } = {}) {
+export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPassword = process.env.OWNER_PASSWORD || '', secureCookies = secureCookiesDefault(), webOrigins = process.env.WEB_ORIGINS || '' } = {}) {
   const storePath = path.join(dataDir, 'store.json');
   const uploadDir = path.join(dataDir, 'uploads');
   await fs.mkdir(uploadDir, { recursive: true, mode: 0o700 });
@@ -116,17 +119,29 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
     });
     return writeChain;
   }
+  const allowedWebOrigins = new Set(String(webOrigins).split(',').map((value) => value.trim()).filter(Boolean).map((value) => { try { const url = new URL(value); if (url.origin !== value || (url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1'].includes(url.hostname)))) throw new Error(); return url.origin; } catch { throw new Error('WEB_ORIGINS harus berupa daftar origin HTTPS yang valid (localhost boleh HTTP saat dev).'); } }));
   const app = express();
   if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(helmet({
     contentSecurityPolicy: { directives: {
       defaultSrc: ["'self'"], scriptSrc: ["'self'"], styleSrc: ["'self'"], imgSrc: ["'self'", 'data:'],
-      connectSrc: ["'self'"], fontSrc: ["'self'"], objectSrc: ["'none'"], baseUri: ["'self'"],
+      connectSrc: ["'self'", ...allowedWebOrigins], fontSrc: ["'self'"], objectSrc: ["'none'"], baseUri: ["'self'"],
       formAction: ["'self'"], frameAncestors: ["'none'"],
     } },
     crossOriginResourcePolicy: { policy: 'same-origin' },
   }));
+  app.use((req, res, next) => {
+    const origin = req.get('origin');
+    if (origin && allowedWebOrigins.has(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      res.setHeader('Access-Control-Max-Age', '600');
+      if (req.method === 'OPTIONS') return res.status(204).end();
+    } else if (req.method === 'OPTIONS') return res.status(403).end();
+    return next();
+  });
   app.use(express.json({ limit: '20kb', strict: true }));
   app.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
@@ -183,7 +198,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
     res.setHeader('Set-Cookie', `nila_owner=; HttpOnly; SameSite=Strict; Path=/api; Max-Age=0${secureCookies ? '; Secure' : ''}`);
   }
 
-  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'nila-store', time: new Date().toISOString() }));
+  app.get('/api/health', (req, res) => res.json({ ok: true, service: 'toko-digital-lina', time: new Date().toISOString() }));
   app.get('/', (req, res) => res.sendFile(path.join(ROOT, 'index.html')));
   app.get('/owner', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'owner.html')));
   app.use('/assets', express.static(PUBLIC_DIR, { dotfiles: 'deny', index: false, fallthrough: false, maxAge: 0 }));
@@ -208,16 +223,17 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
   });
   app.get('/api/conversations/:id/orders', requireConversation, (req, res) => {
     const orders = db.orders.filter((order) => order.conversationId === req.conversation.id).map((order) => ({
-      id: order.id, plan: order.plan, days: order.days, wallet: order.wallet, priceIDR: order.priceIDR, status: order.status, createdAt: order.createdAt,
+      id: order.id, plan: order.plan, tier: order.tier || 'free', days: order.days, wallet: order.wallet, priceIDR: order.priceIDR, status: order.status, createdAt: order.createdAt,
     }));
     res.json({ orders });
   });
   app.post('/api/conversations/:id/orders', requireConversation, orderLimit, upload.single('proof'), async (req, res) => {
     const plan = String(req.body?.plan || '');
+    const tier = String(req.body?.tier || '');
     const days = Number(req.body?.days);
     const wallet = String(req.body?.wallet || '');
-    if (!Object.hasOwn(PLAN_PRICE, plan) || !Number.isInteger(days) || days < 1 || days > 365 || !Object.hasOwn(WALLET_LABEL, wallet)) {
-      return res.status(400).json({ error: 'Paket, durasi (1–365 hari), atau metode pembayaran tidak valid.' });
+    if (!Object.hasOwn(PLAN_PRICE, plan) || !Object.hasOwn(TIER_ADDON, tier) || !Number.isInteger(days) || days < 1 || days > 365 || !Object.hasOwn(WALLET_LABEL, wallet)) {
+      return res.status(400).json({ error: 'Jenis bot, paket, masa aktif (1–365 hari), atau metode pembayaran tidak valid.' });
     }
     const createdAt = new Date().toISOString();
     let attachment = null;
@@ -225,19 +241,19 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
     catch (error) { return res.status(error.status || 400).json({ error: error.message || 'File gagal disimpan.' }); }
     const id = crypto.randomUUID();
     const order = {
-      id, conversationId: req.conversation.id, plan, days, wallet,
-      priceIDR: days === 25 ? PLAN_PRICE[plan] : null,
+      id, conversationId: req.conversation.id, plan, tier, days, wallet,
+      priceIDR: days === 25 ? PLAN_PRICE[plan] + TIER_ADDON[tier] + SERVICE_FEE : null,
       status: attachment ? 'perlu_verifikasi' : 'menunggu_transfer',
       proofAttachmentId: attachment?.id || null, createdAt, updatedAt: createdAt,
     };
     const message = {
       id: crypto.randomUUID(), sender: 'customer',
-      text: `Permintaan pesanan ${PLAN_LABEL[plan]} · ${days} hari · ${wallet}${order.priceIDR ? ` · harga draft Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)}` : ' · harga menunggu konfirmasi'}${attachment ? ' · bukti gambar dilampirkan' : ''}. Menunggu konfirmasi owner; transfer belum diverifikasi.`,
+      text: `Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari · ${wallet}${order.priceIDR !== null ? ` · total nominal draft Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (sudah termasuk biaya layanan Rp${new Intl.NumberFormat('id-ID').format(SERVICE_FEE)})` : ' · total menunggu konfirmasi owner'}${attachment ? ' · bukti gambar dilampirkan' : ''}. Menunggu konfirmasi owner; QR statis tidak memverifikasi pembayaran.`,
       attachmentId: attachment?.id || null, createdAt,
     };
     db.orders.push(order); req.conversation.messages.push(message); req.conversation.updatedAt = createdAt;
     await save();
-    return res.status(201).json({ id: order.id, status: order.status, priceIDR: order.priceIDR });
+    return res.status(201).json({ id: order.id, status: order.status, priceIDR: order.priceIDR, tier: order.tier });
   });
   app.delete('/api/conversations/:id', requireConversation, messageLimit, async (req, res) => {
     const conversation = req.conversation;
@@ -290,7 +306,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
   });
   app.get('/api/admin/orders', requireOwner, (req, res) => {
     const orders = [...db.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((order) => ({
-      id: order.id, conversationId: order.conversationId, plan: order.plan, days: order.days,
+      id: order.id, conversationId: order.conversationId, plan: order.plan, tier: order.tier || 'free', days: order.days,
       wallet: order.wallet, priceIDR: order.priceIDR, status: order.status, proofAttachmentId: order.proofAttachmentId,
       createdAt: order.createdAt,
     }));
@@ -358,7 +374,7 @@ export async function startServer() {
   const port = Number(process.env.PORT || 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT harus berupa angka 1–65535.');
   if (!process.env.OWNER_PASSWORD || process.env.OWNER_PASSWORD.length < 12) console.warn('OWNER_PASSWORD belum disiapkan; owner inbox dan admin API terkunci.');
-  const server = app.listen(port, '0.0.0.0', () => console.log(`Nila Store aktif pada port ${port}.`));
+  const server = app.listen(port, '0.0.0.0', () => console.log(`Toko Digital Lina aktif pada port ${port}.`));
   const stop = () => server.close(() => process.exit(0));
   process.once('SIGINT', stop); process.once('SIGTERM', stop);
   return server;

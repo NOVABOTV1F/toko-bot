@@ -1,18 +1,19 @@
-NILA STORE - TEMPLATE KONFIGURASI DAN ALUR PESANAN
-Status: DRAFT, belum terhubung ke pembayaran atau panel proses pelanggan.
+TOKO DIGITAL LINA - TEMPLATE KONFIGURASI WEBSITE, BOT, DAN PAKET
+Status: beberapa bagian sudah disiapkan di source; pembayaran, deployment, dan sistem kuota pelanggan belum aktif.
 
 PENTING
-- Isi harga, masa aktif, dan URL QR di bagian DRAFT BISNIS.
-- Jangan isi token bot Telegram, API key, password, atau secret ke file ini.
-- Secret hanya dimasukkan ke Environment Variables panel server yang privat.
-- Jangan upload .env berisi secret ke GitHub, kirim lewat chat, atau taruh di screenshot.
-- Base URL kustom harus HTTPS publik dan gateway yang memang kamu percaya.
+- Website bisa dipasang di hosting statis; API/chat/order tetap perlu backend Node.js yang hidup di server/Pterodactyl.
+- Untuk QR, unggah foto milikmu dengan nama persis public/allpayment.png. Belum ada QR asli di repo ini.
+- QR statis tidak bisa mengunci nominal otomatis. Website hanya menghitung nominal order; pembeli harus memasukkan nominal itu sendiri. Owner memeriksa pembayaran manual.
+- Jangan isi token Telegram, API key, password, kode pairing, atau secret ke file ini.
+- Secret hanya dimasukkan ke Environment Variables panel server yang privat. Jangan kirim lewat chat atau commit ke GitHub.
+- Jangan menjanjikan pembayaran terverifikasi atau bot pelanggan aktif sebelum backend terkait benar-benar dipasang dan diuji.
 
 ============================================================
 1) PROVIDER AI: 3 SLOT BASE URL + 3 SLOT KEY PER PROVIDER
 ============================================================
 
-Gemini (default URL resmi):
+Gemini:
 AI_GEMINI_BASE_URL_1=https://generativelanguage.googleapis.com/v1beta
 AI_GEMINI_BASE_URL_2=https://generativelanguage.googleapis.com/v1beta
 AI_GEMINI_BASE_URL_3=https://generativelanguage.googleapis.com/v1beta
@@ -21,7 +22,7 @@ AI_GEMINI_KEY_2=
 AI_GEMINI_KEY_3=
 AI_GEMINI_ACTIVE_SLOT=1
 
-Groq (default URL resmi):
+Groq:
 AI_GROQ_BASE_URL_1=https://api.groq.com/openai/v1
 AI_GROQ_BASE_URL_2=https://api.groq.com/openai/v1
 AI_GROQ_BASE_URL_3=https://api.groq.com/openai/v1
@@ -30,7 +31,7 @@ AI_GROQ_KEY_2=
 AI_GROQ_KEY_3=
 AI_GROQ_ACTIVE_SLOT=1
 
-OpenRouter (default URL resmi):
+OpenRouter:
 AI_OPENROUTER_BASE_URL_1=https://openrouter.ai/api/v1
 AI_OPENROUTER_BASE_URL_2=https://openrouter.ai/api/v1
 AI_OPENROUTER_BASE_URL_3=https://openrouter.ai/api/v1
@@ -39,94 +40,103 @@ AI_OPENROUTER_KEY_2=
 AI_OPENROUTER_KEY_3=
 AI_OPENROUTER_ACTIVE_SLOT=1
 
-Provider pilihan otomatis:
 DEFAULT_AI_PROVIDER=auto
 AI_MODEL_GEMINI=gemini-3.5-flash-lite
 AI_MODEL_GROQ=llama-3.3-70b-versatile
 AI_MODEL_OPENROUTER=openai/gpt-oss-120b:free
 
-Nomor provider untuk perintah .usekey-<provider>-<slot> atau /usekey-<provider>-<slot>:
-1 = Gemini, 2 = Groq, 3 = OpenRouter.
-Slot yang kosong tidak dihitung. Jangan mengisi slot dengan key palsu.
-Provider HTTP 429 tidak boleh memicu rotasi key untuk mengakali kuota.
+Provider 1=Gemini, 2=Groq, 3=OpenRouter. Slot kosong dilewati. Jangan mengisi key palsu.
+HTTP 429 tidak boleh memicu rotasi key/provider untuk mengakali batas provider.
 
 ============================================================
-2) DRAFT PAKET DAN HARGA
+2) HARGA, PAKET, DAN MASA AKTIF
 ============================================================
 
-Pilih jenis bot: WhatsApp atau Telegram.
-Biaya layanan per pesanan: Rp129 (sesuai rancangan checkout yang diminta).
-Masa aktif harga dasar bot: 25 hari (harga draft).
-Harga bot WhatsApp: Rp6.000 / 25 hari.
-Harga bot Telegram: Rp5.000 / 25 hari.
+Masa aktif harga dasar: 25 hari.
+Harga bot WhatsApp: Rp6.000.
+Harga bot Telegram: Rp5.000.
+Biaya layanan: Rp129 per checkout.
+Add-on paket: Free Rp0, Standard Rp3.000, Pro Rp6.000, Ultra Rp8.000.
 
-Paket Free:
-- Add-on paket: Rp0
-- Kuota downloader: 20 kali
-- Durasi sesi AI: 1 jam
-- Biaya bot dasar tetap berlaku: WhatsApp Rp6.000 atau Telegram Rp5.000.
+Entitlement paket sebelum penyesuaian beban:
+- Free: 20 unduhan per masa aktif, durasi AI dasar 1 jam.
+- Standard: 60 unduhan per masa aktif, durasi AI dasar 2 jam.
+- Pro: 120 unduhan per masa aktif, durasi AI dasar 4 jam.
+- Ultra: kuota internal tanpa batas, durasi AI dasar 7 jam. Tetap dibatasi kapasitas server/provider, batas platform, dan kebijakan sumber konten.
 
-Paket Standard:
-- Add-on paket: Rp3.000
-- Kuota downloader: 60 kali
-- Durasi sesi AI: 2 jam
-- Harga akhir = biaya bot dasar + Rp3.000 + Rp129
+Rumus checkout untuk masa aktif 25 hari:
+Total = harga dasar bot + add-on paket + biaya layanan Rp129.
 
-Paket Pro:
-- Add-on paket: Rp6.000
-- Kuota downloader: 120 kali
-- Durasi sesi AI: 4 jam
-- Harga akhir = biaya bot dasar + Rp6.000 + Rp129
+Total draft WhatsApp / Telegram:
+- Free: Rp6.129 / Rp5.129
+- Standard: Rp9.129 / Rp8.129
+- Pro: Rp12.129 / Rp11.129
+- Ultra: Rp14.129 / Rp13.129
 
-Paket Ultra:
-- Kuota downloader: tanpa batas kuota internal, tetap tunduk pada batas hosting/provider dan aturan platform.
-- Provider AI dipilih pengguna dari slot yang tersedia dan aktif.
-- Durasi sesi AI: 7 jam
-- Harga add-on: BELUM DIISI. Jangan tampilkan tombol bayar sebelum harga ditetapkan.
-
-Yang sudah ditetapkan untuk draft: WA Rp6.000/25 hari, Telegram Rp5.000/25 hari, biaya layanan Rp129 per checkout.
-Masih perlu diputuskan: harga add-on Ultra: Rp__________
-Masa/aturan reset kuota downloader: ______________________________
-Durasi AI 1/2/4/7 jam itu sesi kontinu atau reset berkala: ______________________________
-
-Rumus total:
-Total = harga dasar bot (WA Rp6.000 atau Telegram Rp5.000 untuk 25 hari) + add-on paket + Rp129.
-Draft total WA/TG: Free Rp6.129/Rp5.129; Standard Rp9.129/Rp8.129; Pro Rp12.129/Rp11.129.
-Ultra belum bisa dihitung sampai harga add-on ditetapkan.
-Semua angka ini harga draft, bukan invoice atau konfirmasi pembayaran.
+Masa aktif selain 25 hari belum dihitung: owner harus menyetujui total sebelum transfer.
 
 ============================================================
-3) DRAFT ALUR /start TELEGRAM
+3) DURASI AI SAAT SERVER RAMAI
 ============================================================
 
-1. /start -> pilih jenis layanan: Bot WhatsApp atau Bot Telegram.
-2. Pilih satu paket: Free, Standard, Pro, atau Ultra.
-3. Tampilkan rincian kuota, durasi AI, masa aktif bot, dan total yang sudah dihitung.
-4. Jika harga/QR belum dikonfigurasi, beri label DEMO dan jangan menerima pembayaran.
-5. Untuk layanan sungguhan, tampilkan QR yang dibuat dari integrasi pembayaran terverifikasi.
-   Tombol "Sudah bayar" hanya boleh membuat status "menunggu verifikasi owner"; jangan menyatakan lunas otomatis tanpa bukti provider.
-6. Telegram user ID dapat diambil otomatis dari akun Telegram yang mengirim order.
-7. Setelah pembayaran diverifikasi, catat user ID Telegram otomatis, nama bot, paket, dan masa aktif. Nama bot saja boleh diminta lewat chat. Jangan minta password, token bot, atau API key melalui chat.
-8. Alur penjualan berjalan di Telegram bot: tombol untuk layanan/paket, ringkasan harga, status pesanan, dan bantuan. Owner bisa ngobrol santai/gaul, misalnya "tampilin daftar bot gue", "status bot toko", atau "restart bot X".
-9. Perintah berbahasa natural hanya boleh menjalankan aksi yang terdaftar. Tampilkan daftar/status untuk read-only; minta konfirmasi eksplisit sebelum restart/stop, perubahan akses, pembelian, atau tindakan berisiko. Jangan mengaku sudah menjalankan aksi sebelum hasil server nyata ada.
-10. Daftar bot dan kontrol pelanggan harus terisolasi: tiap user hanya melihat/mengendalikan instance yang jadi miliknya; owner bisa lihat semua. ON/OFF/RESTART hanya ketika process manager sungguhan terhubung dan melaporkan status nyata.
-11. Token bot pelanggan dimasukkan hanya melalui halaman setup HTTPS privat/secret manager setelah order diverifikasi, bukan chat Telegram. Simpan terenkripsi/di secret store, redaksi dari log, tampilkan hanya status tersimpan, dan sediakan rotasi/pencabutan.
-12. Gmail/YouTube: setiap pengguna menghubungkan akunnya sendiri lewat OAuth resmi, layar consent Google dan scope minimum untuk fitur yang diminta. Pisahkan izin/token antar-user, simpan token refresh terenkripsi, sediakan disconnect/revoke, dan jangan pernah minta password Google, OTP, atau token lewat chat.
-13. Saat kuota habis, beri tahu owner untuk menambah slot/key melalui panel privat. Jangan otomatis berpindah key ketika provider membalas HTTP 429.
-14. Tawarkan kapasitas sesuai bot yang benar-benar tersedia. Slot/provider kosong tidak tersedia; jangan menjual kapasitas palsu.
+Durasi paket adalah batas hak pakai sesi AI, bukan jadwal reset kuota Gemini/Groq/OpenRouter.
+Penyesuaian beban yang disiapkan sebagai rancangan:
+- 1-4 pengguna aktif: durasi Free 60 menit.
+- 5 pengguna: 55 menit; 6 pengguna: 50 menit; 7 pengguna: 45 menit.
+- 8-10 pengguna aktif: 40 menit.
+- 11-20 pengguna: kurangi 2 menit per tambahan pengguna dari batas 10 pengguna: 11=38 menit, 12=36, ... 19=22, 20=20 menit.
+- Lebih dari 20: jangan tambah sesi sampai kapasitas lega; jangan pura-pura menerima kapasitas baru.
+
+Untuk Standard, Pro, dan Ultra, skala proporsional terhadap durasi Free saat itu (dasar 2x, 4x, dan 7x). Contoh: di kapasitas penuh 20 pengguna, Free 20 menit, Standard 40 menit, Pro 80 menit, Ultra 140 menit. Ini rumus konfigurasi usulan; code saat ini belum mengukur jumlah user aktif atau menerapkan pemangkasan sesi.
+
+Reset kuota downloader milik layanan: usulan reset saat masa aktif 25 hari diperpanjang; batas dan masa reset perlu diterapkan di backend pelanggan. Belum aktif saat ini.
+Jangan mencampur reset kuota internal Lina dengan rate limit kuota API provider di bawah.
 
 ============================================================
-4) FIELD YANG PERLU DIISI SEBELUM CHECKOUT NYATA
+4) HASIL RISET RESET/RATE LIMIT API (CEK 29 DESEMBER 2026)
 ============================================================
 
-Harga dasar WA Rp6.000/25 hari dan Telegram Rp5.000/25 hari sudah diisi.
-Harga add-on Ultra: Rp__________
-Aturan reset kuota downloader: ______________________________
-Durasi AI dihitung sebagai sesi terus menerus atau reset berkala: ______________________________
-Payment gateway/merchant yang akan membuat QR dinamis: ______________________________
-Status integrasi verifikasi pembayaran/webhook: belum ada; pilih provider dan lengkapi setup privat.
-Owner Telegram numeric chat ID (isi di env privat, bukan file/chat): OWNER_CHAT_ID=
-Token bot Telegram Nila Store (isi di env privat saja): TELEGRAM_BOT_TOKEN=
+- Gemini API: batas berlaku per project, bukan per API key. RPD direset tengah malam Pacific Time. Batas berbeda per model; RPM/TPM punya window sendiri. Cek limit/usage aktual di AI Studio. Sumber resmi: https://ai.google.dev/gemini-api/docs/rate-limits
+- Groq: lihat limit aktual organisasi di console; response headers memuat remaining dan reset countdown terpisah untuk requests/RPD dan tokens/TPM. Jika 429, patuhi retry-after bila ada. Dokumentasi tidak menyatakan satu waktu reset kalender universal untuk seluruh akun/model. Sumber resmi: https://console.groq.com/docs/rate-limits.md
+- OpenRouter: endpoint GET /api/v1/key memberi counter free_model_daily_requests. Dokumentasi menetapkan free-model 20 request/menit dan 50 request/hari bila pembelian kredit seumur hidup di bawah 10 USD, atau 1.000/hari mulai ambang kredit yang didokumentasikan; model/provider lain punya batas masing-masing; dokumentasi mencatat ambang tabel mulai 10 USD dan menyebut batas tinggi saat ini dapat berlaku mulai 9 USD akibat biaya isi saldo. Batas harian free-model tidak mencantumkan jam reset universal pada dokumentasi ini, jadi baca data key/response terbaru, jangan mengarang jam. Sumber resmi: https://openrouter.ai/docs/api_reference/limits
 
-KETERBATASAN SAAT INI
-Website saat ini hanya menerima permintaan pesanan manual, bukan checkout Telegram otomatis. Bot Telegram sekarang agen owner-only; flow pelanggan /start untuk jualan, QR dinamis/verifikasi pembayaran, daftar dan provisioning bot per pelanggan, kontrol proses, dan OAuth Gmail/YouTube belum tersambung. Jangan anggap layanan itu live sebelum payment provider, database order, OAuth consent, secret storage, isolasi user, process manager, dan tes end-to-end tersedia.
+Batas provider berubah sesuai akun, model, tier, dan tanggal. Jangan menampilkan angka contoh di atas sebagai garansi kuota pelanggan. Saat layanan AI memberi rate-limit response, tampilkan info yang benar-benar terbaca dari header/status dan jadwalkan ulang sesuai sinyal provider; jangan rotasi key untuk mengakali kuota.
+
+============================================================
+5) WEBSITE HOSTING TERPISAH + SERVER/PTERODACTYL
+============================================================
+
+Website pelanggan boleh tetap di hosting statis. Jalur koneksi yang dirancang:
+1. Website statis: jalankan `npm run build:static`, unggah folder `dist/`, lalu isi `window.TOKO_CONFIG.apiBase` di public/config.js sebelum build dengan origin backend HTTPS, misalnya https://api.domain-kamu.tld (tanpa path /api).
+2. Backend Node/Pterodactyl: set `WEB_ORIGINS` ke origin website secara persis, misalnya https://domain-kamu.tld. Beberapa origin dipisah koma. Backend menolak preflight dari origin yang tidak diizinkan.
+3. Pertahankan volume persistent untuk folder data/. Jalankan backend dengan HTTPS/reverse proxy dan Node 22+. Jangan pakai GitHub Pages sebagai API server.
+4. Agar QR terlihat di website, unggah file `allpayment.png` ke lokasi aset website sebagai `/assets/allpayment.png` (di repo ini: `public/allpayment.png`). Foto QR belum tersedia, jadi placeholder akan tetap tampil.
+5. Bila website dan API memakai origin yang sama, biarkan `apiBase` kosong; konfigurasi CORS tidak diperlukan.
+
+Deployment/host belum disetel dari sini karena domain website, origin server, dan akses Pterodactyl belum diberikan. Jangan letakkan token server di konfigurasi frontend/browser.
+
+============================================================
+6) CHECKOUT DAN ALUR TELEGRAM
+============================================================
+
+Website: pengguna pilih WhatsApp/Telegram, paket, 25 hari, dan DANA/GoPay; total dihitung dan dikirim ke backend order. Status menunggu verifikasi owner, bukan lunas otomatis. QR dipasang manual sebagai allpayment.png.
+Telegram: bot sekarang masih agen owner-only. Checkout Telegram pelanggan dan daftar bot milik pelanggan belum terhubung. Target selanjutnya adalah panggil backend order yang sama, agar website dan Telegram baca/tulis satu sumber data; tiap order harus terkait Telegram user ID dan akses per-user.
+Jangan minta password, token bot, API key, atau OTP melalui chat. Token pelanggan (jika kelak diperlukan) hanya melalui form HTTPS privat/secret manager, tersimpan terisolasi dan tidak muncul di log.
+
+============================================================
+7) BACKUP TEKS, RISET, DAN NOTIFIKASI
+============================================================
+
+Rancangan yang diminta: simpan memori percakapan hanya sebagai ringkasan teks singkat per user; jangan backup media. Hasil riset detail disimpan sebagai catatan terpisah berisi query, sumber/link, temuan, waktu mulai/selesai, dan durasi aktual. Bot harus mengirim waktu mulai/selesai dan elapsed time aktual, bukan estimasi atau progress palsu, ke user yang meminta; jika diposting ke channel, bot perlu izin admin/channel ID yang benar dan tetap menjaga pemisahan user.
+Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 riset terakhir, timestamp mulai/selesai dan elapsed time aktual untuk perintah /search, /ytscan, /ytmusicsearch, serta /riset-terakhir dan /lupamemori. Salinan channel owner-only opsional memakai RESEARCH_CHANNEL_ID; channel ID dan hak bot untuk mengirim belum dikonfigurasi/dicoba. Belum ada riset agent otonom, notifikasi ke user ID lain, atau pembelian/daftar bot multi-user. Lampiran/media tidak ikut disimpan ke backup teks.
+
+============================================================
+8) ENV PRIVAT & KETERBATASAN AKTIF
+============================================================
+
+Owner Telegram numeric chat ID (isi di panel server saja): OWNER_CHAT_ID=
+Token bot Telegram Lina (isi di panel server saja): TELEGRAM_BOT_TOKEN=
+Origin website statis (opsional): WEB_ORIGINS=
+Channel ID arsip riset owner-only (opsional): RESEARCH_CHANNEL_ID=
+
+Source saat ini sudah memiliki desain website, build statis `npm run build:static`, hitung nominal paket 25 hari, order website, allowlist CORS, tampilan QR yang menunggu file allpayment.png, backup teks/arsip riset owner-only dan elapsed time real untuk perintah search. Belum ada pembayaran gateway/auto-verification, deployment statis/Pterodactyl, checkout Telegram, provisioning/daftar bot pelanggan, auto ON/Restart/OFF, penegakan kuota/durasi dinamis, posting channel karena ID belum disetel, atau OAuth Gmail/YouTube.

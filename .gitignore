@@ -13,3 +13,5 @@ data/
 **/sessions/
 *.tmp
 nila-store
+
+dist/
