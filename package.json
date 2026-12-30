@@ -16,7 +16,7 @@
     "start:bot": "node bot/src/index.js",
     "start:telegram": "node telegram/poller.js",
     "test": "npm run check:web && npm --workspace bot run check",
-    "check:web": "node --check server.js && node --check scripts/start-all.js && node --check scripts/service-config.js && node --check scripts/build-static.js && node --check public/app.js && node --check public/owner.js && node --check telegram/agent.js && node --check telegram/state.js && node --check telegram/poller.js && node --check telegram/agent.test.js && node --check api/telegram/webhook.js && node --check api/telegram/monitor.js && node --check api/telegram/webhook.test.js && node --test --test-concurrency=1 test/*.test.js telegram/*.test.js api/telegram/*.test.js",
+    "check:web": "node --check server.js && node --check scripts/start-all.js && node --check scripts/service-config.js && node --check scripts/build-static.js && node --check public/app.js && node --check public/owner.js && node --check telegram/agent.js && node --check telegram/private-agent.js && node --check telegram/state.js && node --check telegram/poller.js && node --check telegram/agent.test.js && node --check telegram/private-agent.test.js && node --check api/telegram/webhook.js && node --check api/telegram/monitor.js && node --check api/telegram/webhook.test.js && node --test --test-concurrency=1 test/*.test.js telegram/*.test.js api/telegram/*.test.js",
     "build:static": "node scripts/build-static.js"
   },
   "dependencies": {

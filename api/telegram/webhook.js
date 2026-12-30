@@ -1,4 +1,4 @@
-import { handleTelegramUpdate, sendTelegramMedia, sendTelegramMessage } from '../../telegram/agent.js';
+import { handlePrivateTelegramUpdate, sendTelegramMedia, sendTelegramMessage } from '../../telegram/private-agent.js';
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ ok: false });
@@ -8,7 +8,7 @@ export default async function handler(req, res) {
   const token = process.env.TELEGRAM_OWNER_BOT_TOKEN;
   if (!token || !process.env.OWNER_CHAT_ID) return res.status(503).json({ ok: false });
   try {
-    await handleTelegramUpdate(req.body, {
+    await handlePrivateTelegramUpdate(req.body, {
       env: process.env,
       sendMessage: (chatId, text, options) => sendTelegramMessage(token, chatId, text, fetch, options),
       sendMedia: (chatId, file) => sendTelegramMedia(token, chatId, file),
