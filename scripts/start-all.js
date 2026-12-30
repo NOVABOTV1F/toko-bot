@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { enabledServices } from './service-config.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const children = [];
@@ -21,8 +22,7 @@ function stopAll(code = 0) {
   timer.unref();
 }
 
-const services = [['website', 'server.js'], ['whatsapp-bot', 'bot/src/index.js']];
-if (process.env.TELEGRAM_BOT_TOKEN && process.env.OWNER_CHAT_ID && process.env.TELEGRAM_MODE !== 'webhook') services.push(['telegram-bot', 'telegram/poller.js']);
+const services = enabledServices(process.env);
 
 for (const [label, script] of services) {
   const child = spawn(process.execPath, [script], {

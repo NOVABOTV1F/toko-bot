@@ -5,7 +5,7 @@ export default async function handler(req, res) {
   const expected = process.env.TELEGRAM_WEBHOOK_SECRET;
   const actual = req.headers['x-telegram-bot-api-secret-token'];
   if (!expected || actual !== expected) return res.status(401).json({ ok: false });
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const token = process.env.TELEGRAM_OWNER_BOT_TOKEN;
   if (!token || !process.env.OWNER_CHAT_ID) return res.status(503).json({ ok: false });
   try {
     await handleTelegramUpdate(req.body, {

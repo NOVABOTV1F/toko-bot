@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { enabledServices } from '../scripts/service-config.js';
+
+test('default server runs website only; support phone is not an account credential', () => {
+  assert.deepEqual(enabledServices({ SUPPORT_PHONE: '085194654911' }), [['website', 'server.js']]);
+});
+
+test('customer shop token never starts the private owner agent', () => {
+  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN: 'customer-token', OWNER_CHAT_ID: '8979039280' }), [['website', 'server.js']]);
+});
+
+test('only the separate owner bot token starts the owner agent', () => {
+  assert.deepEqual(enabledServices({ TELEGRAM_OWNER_BOT_TOKEN: 'owner-token', OWNER_CHAT_ID: '8979039280', TELEGRAM_MODE: 'polling' }), [
+    ['website', 'server.js'], ['telegram-owner-agent', 'telegram/poller.js'],
+  ]);
+});
+
+test('WhatsApp starts only after explicit enable', () => {
+  assert.deepEqual(enabledServices({ WHATSAPP_ENABLED: '1' }), [['website', 'server.js'], ['whatsapp-bot', 'bot/src/index.js']]);
+});

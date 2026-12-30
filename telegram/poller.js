@@ -1,8 +1,8 @@
 import 'dotenv/config';
 import { startTelegramPolling } from './agent.js';
 
-if (!process.env.TELEGRAM_BOT_TOKEN || !process.env.OWNER_CHAT_ID) {
-  console.log('[telegram] polling tidak dimulai: isi TELEGRAM_BOT_TOKEN dan OWNER_CHAT_ID.');
+if (!process.env.TELEGRAM_OWNER_BOT_TOKEN || !process.env.OWNER_CHAT_ID) {
+  console.log('[telegram] polling tidak dimulai: isi TELEGRAM_OWNER_BOT_TOKEN dan OWNER_CHAT_ID.');
   process.exit(0);
 }
 if (process.env.TELEGRAM_MODE === 'webhook') {

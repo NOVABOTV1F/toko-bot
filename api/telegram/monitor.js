@@ -4,7 +4,7 @@ export default async function handler(req, res) {
   if (req.method !== 'GET') return res.status(405).json({ ok: false });
   const secret = process.env.CRON_SECRET;
   if (!secret || req.headers.authorization !== `Bearer ${secret}`) return res.status(401).json({ ok: false });
-  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const token = process.env.TELEGRAM_OWNER_BOT_TOKEN;
   const owner = process.env.OWNER_CHAT_ID;
   const target = process.env.MONITOR_URL;
   if (!token || !owner || !target) return res.status(503).json({ ok: false });
