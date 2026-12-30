@@ -6,8 +6,12 @@ test('default server runs website only; support phone is not an account credenti
   assert.deepEqual(enabledServices({ SUPPORT_PHONE: '085194654911' }), [['website', 'server.js']]);
 });
 
-test('customer shop token never starts the private owner agent', () => {
-  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN: 'customer-token', OWNER_CHAT_ID: '8979039280' }), [['website', 'server.js']]);
+test('customer shop token starts only the customer store poller, never the private owner agent', () => {
+  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN: 'customer-token', OWNER_CHAT_ID: '8979039280' }), [['website', 'server.js'], ['telegram-customer-store', 'telegram/store-poller.js']]);
+});
+
+test('customer store polling can be explicitly disabled', () => {
+  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN:'customer-token', TELEGRAM_STORE_MODE:'disabled' }), [['website','server.js']]);
 });
 
 test('only the separate owner bot token starts the owner agent', () => {
@@ -18,4 +22,8 @@ test('only the separate owner bot token starts the owner agent', () => {
 
 test('WhatsApp starts only after explicit enable', () => {
   assert.deepEqual(enabledServices({ WHATSAPP_ENABLED: '1' }), [['website', 'server.js'], ['whatsapp-bot', 'bot/src/index.js']]);
+});
+
+test('customer store polling does not start in webhook mode', () => {
+  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN:'customer-token', TELEGRAM_STORE_MODE:'webhook' }), [['website','server.js']]);
 });

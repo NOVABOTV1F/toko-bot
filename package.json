@@ -3,26 +3,18 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "Toko Digital Lina, private owner inbox, WhatsApp bot, and owner-only Telegram agent in one Node.js repository.",
-  "engines": {
-    "node": ">=22"
-  },
-  "workspaces": [
-    "bot"
-  ],
+  "description": "Toko Digital Lina website, Telegram customer store and owner agent, plus optional WhatsApp bot.",
+  "engines": {"node": ">=22"},
+  "workspaces": ["bot"],
   "scripts": {
     "start": "node scripts/start-all.js",
     "start:web": "node server.js",
     "start:bot": "node bot/src/index.js",
     "start:telegram": "node telegram/poller.js",
+    "start:telegram-store": "node telegram/store-poller.js",
     "test": "npm run check:web && npm --workspace bot run check",
-    "check:web": "node --check server.js && node --check scripts/start-all.js && node --check scripts/service-config.js && node --check scripts/build-static.js && node --check public/app.js && node --check public/owner.js && node --check telegram/agent.js && node --check telegram/private-agent.js && node --check telegram/state.js && node --check telegram/poller.js && node --check telegram/agent.test.js && node --check telegram/private-agent.test.js && node --check api/telegram/webhook.js && node --check api/telegram/monitor.js && node --check api/telegram/webhook.test.js && node --test --test-concurrency=1 test/*.test.js telegram/*.test.js api/telegram/*.test.js",
+    "check:web": "node --check server.js && node --check scripts/start-all.js && node --check scripts/service-config.js && node --check scripts/build-static.js && node --check public/app.js && node --check public/owner.js && node --check telegram/agent.js && node --check telegram/private-agent.js && node --check telegram/state.js && node --check telegram/poller.js && node --check telegram/store-agent.js && node --check telegram/store-state.js && node --check telegram/store-poller.js && node --check telegram/agent.test.js && node --check telegram/private-agent.test.js && node --check telegram/store-agent.test.js && node --check telegram/store-state.test.js && node --check api/telegram/webhook.js && node --check api/telegram/store-webhook.js && node --check api/telegram/monitor.js && node --check api/telegram/webhook.test.js && node --check api/telegram/store-webhook.test.js && node --test --test-concurrency=1 test/*.test.js telegram/*.test.js api/telegram/*.test.js",
     "build:static": "node scripts/build-static.js"
   },
-  "dependencies": {
-    "dotenv": "^16.4.7",
-    "express": "^5.1.0",
-    "helmet": "^8.1.0",
-    "multer": "^2.0.2"
-  }
+  "dependencies": {"dotenv": "^16.4.7", "express": "^5.1.0", "helmet": "^8.1.0", "multer": "^2.0.2"}
 }
