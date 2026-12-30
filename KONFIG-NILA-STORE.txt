@@ -116,11 +116,26 @@ Website pelanggan boleh tetap di hosting statis. Jalur koneksi yang dirancang:
 Deployment/host belum disetel dari sini karena domain website, origin server, dan akses Pterodactyl belum diberikan. Jangan letakkan token server di konfigurasi frontend/browser.
 
 ============================================================
+5A) BATAS KAPASITAS CUSTOMER BOT PER SERVER
+============================================================
+
+Aturan operasional yang harus dipatuhi:
+- CUSTOMER_BOT_CAP default 2; hard max 4 bot pelanggan aktif/slot terpesan per server.
+- Target upgrade RAM 4 GB, CPU 150%, disk >=6 GB hanya syarat untuk evaluasi naik batas; bukan prediksi/garansi jumlah pelanggan.
+- Verifikasi alokasi nyata pada panel hosting, pemakaian RAM/CPU/disk, uptime/restart/error, dan antrean unduhan. Pantau sehat sekurangnya 24 jam, lalu naik bertahap 2 -> 3 -> 4. Saat ini metrik server belum diambil otomatis dari Pterodactyl.
+- Sesudah owner memverifikasi dan menyetujui, isi CUSTOMER_BOT_CAP dan CAPACITY_APPROVED_CAP dengan angka sama di environment server; restart aplikasi. Backend menolak kenaikan tanpa approval exact-cap dan menolak angka >4. Agent Telegram tidak boleh membeli/mengubah resource server atau menaikkan batas tanpa konfirmasi eksplisit owner.
+- Pesanan menunggu transfer/verifikasi, disetujui, diproses, selesai manual, dan aktif_manual memegang slot dalam registri server. Pesanan lama dimigrasikan; konfigurasi tidak boleh diturunkan di bawah slot yang masih terpakai. Pelanggan tidak dapat menghapus chat/pesanan yang masih menahan slot, agar slot bot aktif tidak terlepas. daftar_tunggu tidak memegang slot, tidak memiliki biaya/harga dan jangan menerima transfer. Backend menolak promosi waitlist ke status pemegang slot bila penuh. slot_dilepas hanya sesudah bot dipastikan off/kedaluwarsa atau order ditolak/dibatalkan.
+- Website memakai registri/penghitung slot server-side dan antrean serial admission dalam satu proses Node. Karena store JSON lokal tidak koordinasi lintas replica, jalankan satu backend process; sebelum scale-out gunakan database dengan transaksi/unique reservation.
+- Sebelum customer downloader aktif, limiter bersama WhatsApp + Telegram: 1 unduhan aktif per server, paling banyak 2 antrean; tolak/retry selebihnya. Batas ini belum runtime-enforced pada handler sekarang.
+
+Status implementasi: checkout website menerima permintaan/waitlist dan kapasitas server-side dibatasi; proses ini belum membuat atau mengelola customer bot otomatis. Checkout Telegram pelanggan dan pengubahan kapasitas lewat agent masih rencana, belum live. AI agent tidak tersambung ke API metrik Pterodactyl.
+
+============================================================
 6) CHECKOUT DAN ALUR TELEGRAM
 ============================================================
 
 Website: pengguna pilih WhatsApp/Telegram, paket, 25 hari, dan DANA/GoPay; total dihitung dan dikirim ke backend order. Status menunggu verifikasi owner, bukan lunas otomatis. QR dipasang manual sebagai allpayment.png.
-Telegram: bot sekarang masih agen owner-only. Checkout Telegram pelanggan dan daftar bot milik pelanggan belum terhubung. Target selanjutnya adalah panggil backend order yang sama, agar website dan Telegram baca/tulis satu sumber data; tiap order harus terkait Telegram user ID dan akses per-user.
+Telegram: bot sekarang masih agen owner-only. Checkout Telegram pelanggan dan daftar bot milik pelanggan belum terhubung. Target selanjutnya adalah panggil backend order yang sama, agar website dan Telegram baca/tulis satu sumber data; tiap order harus terkait Telegram user ID dan akses per-user. Pembelian/upgrade server dan kenaikan CUSTOMER_BOT_CAP tidak boleh dilakukan agent tanpa konfirmasi eksplisit owner; sebelum kapasitas dinaikkan, cek metrik aktual dan kesehatan server.
 Jangan minta password, token bot, API key, atau OTP melalui chat. Token pelanggan (jika kelak diperlukan) hanya melalui form HTTPS privat/secret manager, tersimpan terisolasi dan tidak muncul di log.
 
 ============================================================
@@ -134,9 +149,11 @@ Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 
 8) ENV PRIVAT & KETERBATASAN AKTIF
 ============================================================
 
+Batas bot pelanggan awal (slot/instance): CUSTOMER_BOT_CAP=2
+Persetujuan tepat untuk kenaikan batas (isi hanya sesudah cek resource aktual dan konfirmasi owner): CAPACITY_APPROVED_CAP=2
 Owner Telegram numeric chat ID (isi di panel server saja): OWNER_CHAT_ID=
 Token bot Telegram Lina (isi di panel server saja): TELEGRAM_BOT_TOKEN=
 Origin website statis (opsional): WEB_ORIGINS=
 Channel ID arsip riset owner-only (opsional): RESEARCH_CHANNEL_ID=
 
-Source saat ini sudah memiliki desain website, build statis `npm run build:static`, hitung nominal paket 25 hari, order website, allowlist CORS, tampilan QR yang menunggu file allpayment.png, backup teks/arsip riset owner-only dan elapsed time real untuk perintah search. Belum ada pembayaran gateway/auto-verification, deployment statis/Pterodactyl, checkout Telegram, provisioning/daftar bot pelanggan, auto ON/Restart/OFF, penegakan kuota/durasi dinamis, posting channel karena ID belum disetel, atau OAuth Gmail/YouTube.
+Source saat ini sudah memiliki desain website, build statis `npm run build:static`, hitung nominal paket 25 hari, order website, allowlist CORS, tampilan QR yang menunggu file allpayment.png, backup teks/arsip riset owner-only dan elapsed time real untuk perintah search. Pembayaran gateway/auto-verification, deployment statis/Pterodactyl, checkout Telegram, provisioning/daftar bot pelanggan, auto ON/Restart/OFF, penegakan kuota/durasi dinamis, limiter unduhan global, metrik Pterodactyl via agent, posting channel karena ID belum disetel, atau OAuth Gmail/YouTube belum tersedia. Batas slot checkout website sudah ditegakkan pada satu proses backend.

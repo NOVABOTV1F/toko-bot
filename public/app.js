@@ -2,7 +2,7 @@ const $ = (selector) => document.querySelector(selector);
 const API_BASE = String(window.TOKO_CONFIG?.apiBase || '').replace(/\/+$/, '');
 const CHAT_STORAGE_KEY = 'toko-digital-lina-chat';
 const state = { chat: null, online: false, polling: null };
-const statusText = { menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui owner secara manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual' };
+const statusText = { menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui owner secara manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual', aktif_manual: 'Bot aktif manual (slot dipakai)', daftar_tunggu: 'Daftar tunggu (belum ada slot)', slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)' };
 const basePrice = { whatsapp: 6000, telegram: 5000 };
 const tierAddon = { free: 0, standard: 3000, pro: 6000, ultra: 8000 };
 const tierName = { free: 'Free', standard: 'Standard', pro: 'Pro', ultra: 'Ultra' };
@@ -84,7 +84,7 @@ function renderOrders(items) {
   for (const item of items) {
     const card = document.createElement('article'); card.className = 'order-item';
     const title = document.createElement('strong'); title.textContent = `${item.plan === 'whatsapp' ? 'WhatsApp' : 'Telegram'} · ${tierName[item.tier] || 'Paket'} · ${item.days} hari`;
-    const meta = document.createElement('p'); meta.textContent = `${item.wallet} · ${item.priceIDR != null ? `Rp${money(item.priceIDR)} (nominal draft)` : 'harga dikonfirmasi owner'}`;
+    const meta = document.createElement('p'); meta.textContent = item.status === 'daftar_tunggu' ? 'Belum ada slot. Belum ada biaya, jangan transfer.' : `${item.wallet} · ${item.priceIDR != null ? `Rp${money(item.priceIDR)} (nominal draft)` : 'harga dikonfirmasi owner'}`;
     const status = document.createElement('span'); status.className = 'order-status'; status.textContent = statusText[item.status] || item.status;
     card.append(title, meta, status); list.append(card);
   }
@@ -92,6 +92,11 @@ function renderOrders(items) {
 async function refreshOrders() {
   if (!state.chat || !state.online) return;
   try { const data = await api(`/api/conversations/${encodeURIComponent(state.chat.id)}/orders`); renderOrders(data.orders); } catch {}
+}
+async function refreshCapacity() {
+  const node = $('#capacity-status'); if (!node || !state.online) return;
+  try { const capacity = await api('/api/capacity'); node.textContent = capacity.available > 0 ? `Slot bot tersedia: ${capacity.available} dari ${capacity.max}. Pesanan tetap menunggu pengecekan owner.` : `Slot bot penuh (${capacity.reserved}/${capacity.max}). Permintaan baru masuk daftar tunggu, belum ada biaya dan jangan transfer.`; }
+  catch { node.textContent = 'Status kapasitas belum bisa dimuat.'; }
 }
 function updatePrice() {
   const plan = $('#plan').value, tier = $('#tier').value, days = Number($('#days').value);
@@ -132,9 +137,9 @@ $('#order-form').addEventListener('submit', async (event) => {
     await ensureChat();
     const form = new FormData(); form.set('plan', $('#plan').value); form.set('tier', $('#tier').value); form.set('days', String(days)); form.set('wallet', $('#wallet').value); if (file) form.set('proof', file);
     const result = await api(`/api/conversations/${encodeURIComponent(state.chat.id)}/orders`, { method: 'POST', body: form });
-    feedback.textContent = `Permintaan ${result.id.slice(0, 8)} tersimpan. Tunggu owner membalas sebelum transfer.`;
+    feedback.textContent = result.status === 'daftar_tunggu' ? `Slot penuh. Permintaan ${result.id.slice(0, 8)} masuk daftar tunggu. Belum ada biaya, jangan transfer; bukti tidak disimpan.` : `Permintaan ${result.id.slice(0, 8)} tersimpan. Tunggu owner membalas sebelum transfer.`;
     $('#proof').value = ''; $('#file-hint').textContent = 'JPEG, PNG, atau WebP. File hanya terlihat oleh owner dan pemilik chat ini.';
-    await refreshChat();
+    await Promise.all([refreshChat(), refreshCapacity()]);
   } catch (error) { feedback.textContent = error.message; feedback.classList.add('is-error'); }
   finally { submit.disabled = false; submit.textContent = 'Kirim permintaan'; }
 });
@@ -172,6 +177,6 @@ function startParticles() {
   if (qr) { qr.addEventListener('load', () => { if (qr.naturalWidth > 0) { qr.hidden = false; qrHint.hidden = true; } }); qr.addEventListener('error', () => { qr.hidden = true; qrHint.hidden = false; }); }
   startParticles();
   updatePrice();
-  try { await api('/api/health'); setOnline(true); await ensureChat(); $('#delete-chat').disabled = false; await refreshChat(); state.polling = setInterval(refreshChat, 5000); }
+  try { await api('/api/health'); setOnline(true); await Promise.all([ensureChat(), refreshCapacity()]); $('#delete-chat').disabled = false; await refreshChat(); state.polling = setInterval(() => { refreshChat(); refreshCapacity(); }, 5000); }
   catch { setOnline(false); }
 })();

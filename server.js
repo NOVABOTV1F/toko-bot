@@ -10,6 +10,9 @@ import multer from 'multer';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_UPLOAD = 1024 * 1024;
+const DEFAULT_CUSTOMER_BOT_CAP = 2;
+const MAX_CUSTOMER_BOT_CAP = 4;
+const SLOT_HOLDING_STATUSES = new Set(['menunggu_transfer', 'perlu_verifikasi', 'disetujui_manual', 'diproses_manual', 'selesai_manual', 'aktif_manual']);
 const PLAN_PRICE = Object.freeze({ whatsapp: 6000, telegram: 5000 });
 const TIER_ADDON = Object.freeze({ free: 0, standard: 3000, pro: 6000, ultra: 8000 });
 const TIER_LABEL = Object.freeze({ free: 'Free', standard: 'Standard', pro: 'Pro', ultra: 'Ultra' });
@@ -23,6 +26,9 @@ const ORDER_STATUSES = Object.freeze({
   ditolak: 'Ditolak',
   diproses_manual: 'Diproses manual',
   selesai_manual: 'Selesai manual',
+  aktif_manual: 'Bot aktif manual (slot dipakai)',
+  daftar_tunggu: 'Daftar tunggu (belum ada slot)',
+  slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)',
 });
 const MIME_EXT = Object.freeze({ 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp' });
 
@@ -56,11 +62,18 @@ function cookieValue(req, name) {
   return '';
 }
 function newDb(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { conversations: [], orders: [], attachments: [] };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { conversations: [], orders: [], attachments: [], instances: [] };
+  const orders = Array.isArray(value.orders) ? value.orders : [];
+  const oldInstances = Array.isArray(value.instances) ? value.instances : [];
+  const instances = orders.filter((order) => SLOT_HOLDING_STATUSES.has(order.status)).map((order) => {
+    const prior = oldInstances.find((instance) => instance.orderId === order.id);
+    return { id: order.id, orderId: order.id, state: order.status === 'aktif_manual' ? 'active' : 'reserved', createdAt: prior?.createdAt || order.createdAt, updatedAt: prior?.updatedAt || order.updatedAt };
+  });
   return {
     conversations: Array.isArray(value.conversations) ? value.conversations : [],
-    orders: Array.isArray(value.orders) ? value.orders : [],
+    orders,
     attachments: Array.isArray(value.attachments) ? value.attachments : [],
+    instances,
   };
 }
 function rateLimit({ windowMs, max }) {
@@ -96,15 +109,23 @@ function secureCookiesDefault() {
   return process.env.NODE_ENV === 'production';
 }
 
-export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPassword = process.env.OWNER_PASSWORD || '', secureCookies = secureCookiesDefault(), webOrigins = process.env.WEB_ORIGINS || '' } = {}) {
+export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPassword = process.env.OWNER_PASSWORD || '', secureCookies = secureCookiesDefault(), webOrigins = process.env.WEB_ORIGINS || '', customerBotCap = process.env.CUSTOMER_BOT_CAP ?? DEFAULT_CUSTOMER_BOT_CAP, capacityApprovedCap = process.env.CAPACITY_APPROVED_CAP ?? DEFAULT_CUSTOMER_BOT_CAP } = {}) {
+  const configuredCustomerBotCap = Number(customerBotCap);
+  if (!Number.isInteger(configuredCustomerBotCap) || configuredCustomerBotCap < 1 || configuredCustomerBotCap > MAX_CUSTOMER_BOT_CAP) throw new Error(`CUSTOMER_BOT_CAP harus angka 1–${MAX_CUSTOMER_BOT_CAP}.`);
+  const approvedCustomerBotCap = Number(capacityApprovedCap);
+  if (!Number.isInteger(approvedCustomerBotCap) || approvedCustomerBotCap < 1 || approvedCustomerBotCap > MAX_CUSTOMER_BOT_CAP) throw new Error(`CAPACITY_APPROVED_CAP harus angka 1–${MAX_CUSTOMER_BOT_CAP}.`);
+  if (configuredCustomerBotCap > DEFAULT_CUSTOMER_BOT_CAP && approvedCustomerBotCap !== configuredCustomerBotCap) throw new Error(`Kenaikan CUSTOMER_BOT_CAP ke ${configuredCustomerBotCap} perlu CAPACITY_APPROVED_CAP=${configuredCustomerBotCap} setelah owner memverifikasi resource server dan kesehatannya.`);
   const storePath = path.join(dataDir, 'store.json');
   const uploadDir = path.join(dataDir, 'uploads');
   await fs.mkdir(uploadDir, { recursive: true, mode: 0o700 });
-  let db = { conversations: [], orders: [], attachments: [] };
+  let db = { conversations: [], orders: [], attachments: [], instances: [] };
   try { db = newDb(JSON.parse(await fs.readFile(storePath, 'utf8'))); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('Data store tidak dapat dibaca; perbaiki/restore data/store.json sebelum menyalakan server.'); }
+  if (db.instances.length > configuredCustomerBotCap) throw new Error(`Kapasitas ${configuredCustomerBotCap} lebih kecil daripada ${db.instances.length} slot yang masih terpakai; bebaskan slot yang benar-benar sudah nonaktif dulu.`);
 
   let writeChain = Promise.resolve();
+  let orderAdmissionChain = Promise.resolve();
+  let pendingAdmissions = 0;
   const sessions = new Map();
   function save() {
     const snapshot = JSON.stringify(db);
@@ -159,6 +180,17 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
   });
 
   function findConversation(id) { return db.conversations.find((conversation) => conversation.id === id); }
+  function getCapacity() {
+    const reserved = db.instances.length + pendingAdmissions;
+    const active = db.instances.filter((instance) => instance.state === 'active').length;
+    const waitlist = db.orders.filter((order) => order.status === 'daftar_tunggu').length;
+    return { max: configuredCustomerBotCap, reserved, active, available: Math.max(0, configuredCustomerBotCap - reserved), waitlist };
+  }
+  function serializeOrderAdmission(task) {
+    const result = orderAdmissionChain.then(task, task);
+    orderAdmissionChain = result.catch(() => {});
+    return result;
+  }
   function validConversationToken(req, conversation) {
     const supplied = bearer(req);
     return Boolean(supplied && conversation && safeEqual(tokenHash(supplied), conversation.tokenHash));
@@ -199,6 +231,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
   }
 
   app.get('/api/health', (req, res) => res.json({ ok: true, service: 'toko-digital-lina', time: new Date().toISOString() }));
+  app.get('/api/capacity', (req, res) => res.json(getCapacity()));
   app.get('/', (req, res) => res.sendFile(path.join(ROOT, 'index.html')));
   app.get('/owner', (req, res) => res.sendFile(path.join(PUBLIC_DIR, 'owner.html')));
   app.use('/assets', express.static(PUBLIC_DIR, { dotfiles: 'deny', index: false, fallthrough: false, maxAge: 0 }));
@@ -235,28 +268,46 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
     if (!Object.hasOwn(PLAN_PRICE, plan) || !Object.hasOwn(TIER_ADDON, tier) || !Number.isInteger(days) || days < 1 || days > 365 || !Object.hasOwn(WALLET_LABEL, wallet)) {
       return res.status(400).json({ error: 'Jenis bot, paket, masa aktif (1–365 hari), atau metode pembayaran tidak valid.' });
     }
-    const createdAt = new Date().toISOString();
-    let attachment = null;
-    try { attachment = await saveAttachment(req.file, req.conversation.id); }
-    catch (error) { return res.status(error.status || 400).json({ error: error.message || 'File gagal disimpan.' }); }
-    const id = crypto.randomUUID();
-    const order = {
-      id, conversationId: req.conversation.id, plan, tier, days, wallet,
-      priceIDR: days === 25 ? PLAN_PRICE[plan] + TIER_ADDON[tier] + SERVICE_FEE : null,
-      status: attachment ? 'perlu_verifikasi' : 'menunggu_transfer',
-      proofAttachmentId: attachment?.id || null, createdAt, updatedAt: createdAt,
-    };
-    const message = {
-      id: crypto.randomUUID(), sender: 'customer',
-      text: `Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari · ${wallet}${order.priceIDR !== null ? ` · total nominal draft Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (sudah termasuk biaya layanan Rp${new Intl.NumberFormat('id-ID').format(SERVICE_FEE)})` : ' · total menunggu konfirmasi owner'}${attachment ? ' · bukti gambar dilampirkan' : ''}. Menunggu konfirmasi owner; QR statis tidak memverifikasi pembayaran.`,
-      attachmentId: attachment?.id || null, createdAt,
-    };
-    db.orders.push(order); req.conversation.messages.push(message); req.conversation.updatedAt = createdAt;
-    await save();
-    return res.status(201).json({ id: order.id, status: order.status, priceIDR: order.priceIDR, tier: order.tier });
+    let result;
+    try {
+      result = await serializeOrderAdmission(async () => {
+        const full = getCapacity().available === 0;
+        const createdAt = new Date().toISOString();
+        let attachment = null;
+        if (!full) {
+          pendingAdmissions += 1;
+          try { attachment = await saveAttachment(req.file, req.conversation.id); }
+          catch (error) { pendingAdmissions -= 1; throw Object.assign(error, { publicStatus: error.status || 400 }); }
+        }
+        const id = crypto.randomUUID();
+        const status = full ? 'daftar_tunggu' : (attachment ? 'perlu_verifikasi' : 'menunggu_transfer');
+        const order = {
+          id, conversationId: req.conversation.id, plan, tier, days, wallet,
+          priceIDR: !full && days === 25 ? PLAN_PRICE[plan] + TIER_ADDON[tier] + SERVICE_FEE : null,
+          status, proofAttachmentId: attachment?.id || null, createdAt, updatedAt: createdAt,
+        };
+        const text = full
+          ? `Slot bot sedang penuh (${getCapacity().reserved}/${configuredCustomerBotCap}). Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari masuk daftar tunggu saja. Ini belum menjadi pesanan, belum ada biaya, jangan transfer. Bukti yang dikirim tidak disimpan. Owner akan menghubungi jika slot tersedia.`
+          : `Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari · ${wallet}${order.priceIDR !== null ? ` · total nominal draft Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (sudah termasuk biaya layanan Rp${new Intl.NumberFormat('id-ID').format(SERVICE_FEE)})` : ' · total menunggu konfirmasi owner'}${attachment ? ' · bukti gambar dilampirkan' : ''}. Menunggu konfirmasi owner; QR statis tidak memverifikasi pembayaran.`;
+        const message = { id: crypto.randomUUID(), sender: 'customer', text, attachmentId: attachment?.id || null, createdAt };
+        db.orders.push(order);
+        if (!full) {
+          db.instances.push({ id: order.id, orderId: order.id, state: 'reserved', createdAt, updatedAt: createdAt });
+          pendingAdmissions -= 1;
+        }
+        req.conversation.messages.push(message); req.conversation.updatedAt = createdAt;
+        await save();
+        return { order, full, capacity: getCapacity() };
+      });
+    } catch (error) {
+      return res.status(error.publicStatus || 500).json({ error: error.publicStatus ? (error.message || 'File gagal disimpan.') : 'Pesanan gagal disimpan. Coba lagi sebentar.' });
+    }
+    return res.status(result.full ? 202 : 201).json({ id: result.order.id, status: result.order.status, priceIDR: result.order.priceIDR, tier: result.order.tier, capacity: result.capacity });
   });
   app.delete('/api/conversations/:id', requireConversation, messageLimit, async (req, res) => {
     const conversation = req.conversation;
+    const occupiedOrderIds = new Set(db.instances.map((instance) => instance.orderId));
+    if (db.orders.some((order) => order.conversationId === conversation.id && occupiedOrderIds.has(order.id))) return res.status(409).json({ error: 'Chat belum bisa dihapus karena pesanan masih memakai slot bot. Hubungi owner untuk menonaktifkan atau melepas slot lebih dulu.' });
     const attachmentIds = new Set(db.attachments.filter((file) => file.conversationId === conversation.id).map((file) => file.id));
     const attachments = db.attachments.filter((file) => attachmentIds.has(file.id));
     db.attachments = db.attachments.filter((file) => !attachmentIds.has(file.id));
@@ -310,20 +361,27 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
       wallet: order.wallet, priceIDR: order.priceIDR, status: order.status, proofAttachmentId: order.proofAttachmentId,
       createdAt: order.createdAt,
     }));
-    res.json({ orders, statuses: ORDER_STATUSES });
+    res.json({ orders, statuses: ORDER_STATUSES, capacity: getCapacity() });
   });
   app.patch('/api/admin/orders/:id', requireOwner, requireOwnerMutation, async (req, res) => {
     const order = db.orders.find((item) => item.id === req.params.id);
     const status = String(req.body?.status || '');
     if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
     if (!Object.hasOwn(ORDER_STATUSES, status)) return res.status(400).json({ error: 'Status tidak valid.' });
+    const wasHolding = SLOT_HOLDING_STATUSES.has(order.status);
+    const willHold = SLOT_HOLDING_STATUSES.has(status);
+    if (!wasHolding && willHold && getCapacity().available === 0) return res.status(409).json({ error: 'Kapasitas penuh. Slot ini tetap di daftar tunggu sampai slot benar-benar tersedia.', capacity: getCapacity() });
     order.status = status; order.updatedAt = new Date().toISOString();
+    if (!wasHolding && willHold) db.instances.push({ id: order.id, orderId: order.id, state: status === 'aktif_manual' ? 'active' : 'reserved', createdAt: order.updatedAt, updatedAt: order.updatedAt });
+    else if (wasHolding && !willHold) db.instances = db.instances.filter((instance) => instance.orderId !== order.id);
+    else if (willHold) { const instance = db.instances.find((item) => item.orderId === order.id); if (instance) { instance.state = status === 'aktif_manual' ? 'active' : 'reserved'; instance.updatedAt = order.updatedAt; } }
+
     const conversation = findConversation(order.conversationId);
     if (conversation) {
       const message = { id: crypto.randomUUID(), sender: 'owner', text: `Pembaruan pesanan: ${ORDER_STATUSES[status]}. Status dicatat manual oleh owner; aktivasi bot otomatis belum tersedia.`, attachmentId: null, createdAt: order.updatedAt };
       conversation.messages.push(message); conversation.updatedAt = message.createdAt;
     }
-    await save(); res.json({ ok: true, status, label: ORDER_STATUSES[status] });
+    await save(); res.json({ ok: true, status, label: ORDER_STATUSES[status], capacity: getCapacity() });
   });
   app.get('/api/admin/pairing-code', requireOwner, requireOwnerMutation, async (req, res) => {
     const file = path.join(dataDir, 'pairing-code.json');
