@@ -6,7 +6,7 @@ export const STORE_DURATIONS = Object.freeze([25, 30, 35, 40, 45, 50]);
 export const STORE_PLANS = Object.freeze({ telegram: 'Bot Telegram', whatsapp: 'Bot WhatsApp' });
 export const STORE_TIERS = Object.freeze({
   free: { label: 'Free', summary: 'Paket dasar untuk uji coba; fitur dan kapasitas dibatasi.', specs: '1 layanan dasar, kapasitas/fitur terbatas; detail final mengikuti konfigurasi owner.' },
-  standard: { label: 'Standard', summary: 'Paket standar untuk penggunaan ringan.', specs: 'Fitur dasar dan pengaturan standar; detail final mengikuti konfigurasi owner.' },
+  standard: { label: 'Standard', summary: 'Paket standar untuk penggunaan ringan.', specs: 'Fitur dasar dan pengaturan standar; batas akhir mengikuti konfigurasi layanan.' },
   pro: { label: 'Pro', summary: 'Paket lanjutan dengan batas pemakaian lebih tinggi.', specs: 'Fitur Pro dan batas pemakaian lebih tinggi; detail final mengikuti konfigurasi owner.' },
   ultra: { label: 'Ultra', summary: 'Paket tertinggi yang tersedia sesuai kapasitas server.', specs: 'Batas layanan tertinggi; fitur nyata bergantung resource/server yang tersedia.' },
 });
@@ -109,7 +109,7 @@ export function getStoreCatalog(env = process.env) {
     draftPrice25IDR: draft25Price(plan, tier), stock: stockValue(env, plan, tier),
   }]))]));
 }
-export function getStorePrice({ env = process.env, plan, tier, days }) { return { amount: exactPrice(env, plan, tier, Number(days)), draft25: days === 25 ? draft25Price(plan, tier) : null, pricingEnabled: bool(env.STORE_PRICING_ENABLED) }; }
+export function getStorePrice({ env = process.env, plan, tier, days }) { return { amount: exactPrice(env, plan, tier, days), draft25: days === 25 ? draft25Price(plan, tier) : null, pricingEnabled: bool(env.STORE_PRICING_ENABLED) }; }
 export async function getAvailableStoreStock(plan, tier, { env = process.env, now = Date.now() } = {}) { return inspect(db => { const configured = stockValue(env, plan, tier); return { configured, available: configured === null ? null : Math.max(0, configured - countReservedStock(db, plan, tier, now)) }; }, env); }
 export function moneyIDR(amount) { return idr(amount); }
 export function getStoreUptime(startedAt = Date.now()) {
@@ -221,5 +221,5 @@ export async function reviewStoreTransfer(transferId, action, actorId, {env=proc
 }
 export async function storeOrderInfo(orderId,{env=process.env}={}){return inspect(db=>byRef(db.orders,orderId)||byRef(db.deposits,orderId)||byRef(db.transfers,orderId)||null,env);}
 export function getStorePaymentDestination(env, method) { return paymentNumber(env,method); }
-export function getStoreSupport(env=process.env){return {name:String(env.STORE_SUPPORT_NAME||'Firly'),username:String(env.STORE_SUPPORT_TELEGRAM_USERNAME||'').replace(/^@/,''),phone:String(env.SUPPORT_PHONE||'').trim()};}
+export function getStoreSupport(env=process.env){return {name:String(env.STORE_SUPPORT_NAME||'Support'),username:String(env.STORE_SUPPORT_TELEGRAM_USERNAME||'').replace(/^@/,''),phone:String(env.SUPPORT_PHONE||'').trim()};}
 export function getStoreUptimeText(startedAt=Date.now()){return getStoreUptime(startedAt);}

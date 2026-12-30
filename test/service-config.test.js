@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { enabledServices } from '../scripts/service-config.js';
 
 test('default server runs website only; support phone is not an account credential', () => {
-  assert.deepEqual(enabledServices({ SUPPORT_PHONE: '085194654911' }), [['website', 'server.js']]);
+  assert.deepEqual(enabledServices({ SUPPORT_PHONE: 'TEST-SUPPORT-NUMBER' }), [['website', 'server.js']]);
 });
 
 test('customer shop token starts only the customer store poller, never the private owner agent', () => {
-  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN: 'customer-token', OWNER_CHAT_ID: '8979039280' }), [['website', 'server.js'], ['telegram-customer-store', 'telegram/store-poller.js']]);
+  assert.deepEqual(enabledServices({ TELEGRAM_STORE_BOT_TOKEN: 'customer-token', OWNER_CHAT_ID: 'test-owner-id' }), [['website', 'server.js'], ['telegram-customer-store', 'telegram/store-poller.js']]);
 });
 
 test('customer store polling can be explicitly disabled', () => {
@@ -15,7 +15,7 @@ test('customer store polling can be explicitly disabled', () => {
 });
 
 test('only the separate owner bot token starts the owner agent', () => {
-  assert.deepEqual(enabledServices({ TELEGRAM_OWNER_BOT_TOKEN: 'owner-token', OWNER_CHAT_ID: '8979039280', TELEGRAM_MODE: 'polling' }), [
+  assert.deepEqual(enabledServices({ TELEGRAM_OWNER_BOT_TOKEN: 'owner-token', OWNER_CHAT_ID: 'test-owner-id', TELEGRAM_MODE: 'polling' }), [
     ['website', 'server.js'], ['telegram-owner-agent', 'telegram/poller.js'],
   ]);
 });

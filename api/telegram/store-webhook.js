@@ -1,3 +1,4 @@
+import '../../scripts/load-env.js';
 import { handleStoreTelegramUpdate } from '../../telegram/store-agent.js';
 
 export default async function handler(req,res) {

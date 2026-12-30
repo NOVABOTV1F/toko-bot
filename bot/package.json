@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "check": "node --check src/index.js && node --check src/commands.js && node --check src/menu.js && node --check src/handlers.js && node --check src/local-games.js && node --check src/ai.js && node --check src/ai.test.js && node --check src/media-tools.js && node --check src/music.js && node --check src/public-search.js && node --check src/naze-api.js && node --check src/naze-api.test.js && node --check src/music-flow.test.js && node --check src/private-keys.js && node --check src/owner-keys.test.js && node --check src/local-downloader.js && node --check src/storage-maintenance.js && node --check src/storage-maintenance.test.js && node --check src/local-downloader.test.js && node --test --test-concurrency=1"
+    "check": "node --check src/index.js && node --check src/commands.js && node --check src/menu.js && node --check src/handlers.js && node --check src/local-games.js && node --check src/sticker-audio.js && node --check src/sticker-audio.test.js && node --check src/ai.js && node --check src/ai.test.js && node --check src/media-tools.js && node --check src/music.js && node --check src/public-search.js && node --check src/naze-api.js && node --check src/naze-api.test.js && node --check src/music-flow.test.js && node --check src/private-keys.js && node --check src/owner-keys.test.js && node --check src/local-downloader.js && node --check src/storage-maintenance.js && node --check src/storage-maintenance.test.js && node --check src/local-downloader.test.js && node --test --test-concurrency=1"
   },
   "dependencies": {
     "@whiskeysockets/baileys": "^7.1.0",

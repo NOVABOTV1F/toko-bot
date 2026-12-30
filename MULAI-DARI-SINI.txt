@@ -1,0 +1,15 @@
+TOKO DIGITAL LINA — FILE PENTING
+
+1) Extract semua isi ZIP ke /home/container (root server).
+2) Pastikan package.json tampak langsung di root Files.
+3) Console: bash setup.sh
+4) Startup command: npm start
+5) Opsional cek yt-dlp/ffmpeg: bash install-tools.sh --check
+6) Opsional pasang yt-dlp lokal: bash install-tools.sh --install
+7) Isi linadigital.env PALING AKHIR melalui Files/panel privat. Jangan kirim rahasia lewat chat.
+
+Dokumen langkah lengkap: docs/INSTALL-PTERODACTYL.md
+Fitur, keamanan, konfigurasi dan batas: README.md
+
+WhatsApp, Telegram customer, dan Telegram owner memakai config/token terpisah.
+Nomor/key/token kosong di ZIP. Pembayaran manual; provisioning bot pelanggan tidak otomatis.

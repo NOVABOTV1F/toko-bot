@@ -2,7 +2,7 @@ const $ = (selector) => document.querySelector(selector);
 const API_BASE = String(window.TOKO_CONFIG?.apiBase || '').replace(/\/+$/, '');
 const CHAT_STORAGE_KEY = 'toko-digital-lina-chat';
 const state = { chat: null, online: false, polling: null };
-const statusText = { menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui owner secara manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual', aktif_manual: 'Bot aktif manual (slot dipakai)', daftar_tunggu: 'Daftar tunggu (belum ada slot)', slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)' };
+const statusText = { menunggu_owner: 'Menunggu persetujuan owner (gratis)', menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui owner secara manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual', aktif_manual: 'Bot aktif manual (slot dipakai)', daftar_tunggu: 'Daftar tunggu (belum ada slot)', slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)' };
 const basePrice = { whatsapp: 6000, telegram: 5000 };
 const tierAddon = { free: 0, standard: 3000, pro: 6000, ultra: 8000 };
 const tierName = { free: 'Free', standard: 'Standard', pro: 'Pro', ultra: 'Ultra' };
@@ -84,7 +84,7 @@ function renderOrders(items) {
   for (const item of items) {
     const card = document.createElement('article'); card.className = 'order-item';
     const title = document.createElement('strong'); title.textContent = `${item.plan === 'whatsapp' ? 'WhatsApp' : 'Telegram'} · ${tierName[item.tier] || 'Paket'} · ${item.days} hari`;
-    const meta = document.createElement('p'); meta.textContent = item.status === 'daftar_tunggu' ? 'Belum ada slot. Belum ada biaya, jangan transfer.' : `${item.wallet} · ${item.priceIDR != null ? `Rp${money(item.priceIDR)} (nominal draft)` : 'harga dikonfirmasi owner'}`;
+    const meta = document.createElement('p'); meta.textContent = item.status === 'daftar_tunggu' ? 'Belum ada slot. Belum ada biaya, jangan transfer.' : item.tier==='free' ? 'Gratis · Rp0 · tidak perlu transfer' : `${item.wallet} · ${item.priceIDR != null ? `Rp${money(item.priceIDR)} (nominal draft)` : 'harga dikonfirmasi owner'}`;
     const status = document.createElement('span'); status.className = 'order-status'; status.textContent = statusText[item.status] || item.status;
     card.append(title, meta, status); list.append(card);
   }
@@ -101,9 +101,14 @@ async function refreshCapacity() {
 function updatePrice() {
   const plan = $('#plan').value, tier = $('#tier').value, days = Number($('#days').value);
   const preview = $('#price-preview'); preview.replaceChildren();
-  const quota = document.createElement('span'); quota.textContent = `${tierQuota[tier] || 'kuota sesuai paket'} · add-on ${tierName[tier] || 'paket'} Rp${money(tierAddon[tier] || 0)}`;
+  const quota = document.createElement('span'); quota.textContent = `${tierQuota[tier] || 'kuota sesuai paket'}${tier==='free'?'':' · add-on '+(tierName[tier]||'paket')+' Rp'+money(tierAddon[tier]||0)}`;
   preview.append(quota, document.createElement('br'));
-  if (days === 25) {
+  const isFree=tier==='free';
+  $('#wallet-control').hidden=isFree; $('#wallet').disabled=isFree; $('#wallet').required=!isFree;
+  $('#qr-payment').hidden=isFree; $('#proof-control').hidden=isFree; $('#proof').disabled=isFree;
+  $('#consent-copy').textContent=isFree?'Saya paham permintaan paket gratis akan disimpan di server owner dan tetap perlu persetujuan owner.':'Saya paham permintaan dan bukti opsional akan disimpan di server owner untuk pemeriksaan manual.';
+  if(isFree){const strong=document.createElement('strong');strong.textContent='Gratis · Total Rp0. Tidak ada biaya dan tidak perlu transfer.';preview.append(strong,document.createTextNode(' Owner tetap memeriksa ketersediaan paket.'));}
+  else if (days === 25) {
     const total = basePrice[plan] + tierAddon[tier] + serviceFee;
     preview.append(document.createTextNode(`Harga dasar bot + add-on paket + biaya layanan Rp${money(serviceFee)} = total draft ${plan === 'whatsapp' ? 'WhatsApp' : 'Telegram'}: `));
     const strong = document.createElement('strong'); strong.textContent = `Rp${money(total)}`; preview.append(strong);
@@ -135,10 +140,10 @@ $('#order-form').addEventListener('submit', async (event) => {
   const submit = $('#order-submit'); submit.disabled = true; submit.textContent = 'Mengirim…';
   try {
     await ensureChat();
-    const form = new FormData(); form.set('plan', $('#plan').value); form.set('tier', $('#tier').value); form.set('days', String(days)); form.set('wallet', $('#wallet').value); if (file) form.set('proof', file);
+    const form = new FormData(); form.set('plan', $('#plan').value); form.set('tier', $('#tier').value); form.set('days', String(days)); form.set('wallet', $('#tier').value==='free'?'Gratis':$('#wallet').value); if (file && $('#tier').value!=='free') form.set('proof', file);
     const result = await api(`/api/conversations/${encodeURIComponent(state.chat.id)}/orders`, { method: 'POST', body: form });
-    feedback.textContent = result.status === 'daftar_tunggu' ? `Slot penuh. Permintaan ${result.id.slice(0, 8)} masuk daftar tunggu. Belum ada biaya, jangan transfer; bukti tidak disimpan.` : `Permintaan ${result.id.slice(0, 8)} tersimpan. Tunggu owner membalas sebelum transfer.`;
-    $('#proof').value = ''; $('#file-hint').textContent = 'JPEG, PNG, atau WebP. File hanya terlihat oleh owner dan pemilik chat ini.';
+    feedback.textContent = result.status === 'daftar_tunggu' ? `Slot penuh. Permintaan ${result.id.slice(0, 8)} masuk daftar tunggu. Belum ada biaya, jangan transfer; bukti tidak disimpan.` : result.tier==='free' ? `Permintaan gratis ${result.id.slice(0,8)} tersimpan dengan total Rp0. Tidak perlu transfer; tunggu persetujuan owner.` : `Permintaan ${result.id.slice(0, 8)} tersimpan. Tunggu owner membalas sebelum transfer.`;
+    $('#proof').value = ''; updatePrice(); $('#file-hint').textContent = 'JPEG, PNG, atau WebP. File hanya terlihat oleh owner dan pemilik chat ini.';
     await Promise.all([refreshChat(), refreshCapacity()]);
   } catch (error) { feedback.textContent = error.message; feedback.classList.add('is-error'); }
   finally { submit.disabled = false; submit.textContent = 'Kirim permintaan'; }

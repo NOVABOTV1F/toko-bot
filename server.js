@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import './scripts/load-env.js';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -12,21 +12,26 @@ const PUBLIC_DIR = path.join(ROOT, 'public');
 const MAX_UPLOAD = 1024 * 1024;
 const DEFAULT_CUSTOMER_BOT_CAP = 2;
 const MAX_CUSTOMER_BOT_CAP = 4;
-const SLOT_HOLDING_STATUSES = new Set(['menunggu_transfer', 'perlu_verifikasi', 'disetujui_manual', 'diproses_manual', 'selesai_manual', 'aktif_manual']);
+const SLOT_HOLDING_STATUSES = new Set(['menunggu_owner', 'menunggu_transfer', 'perlu_verifikasi', 'disetujui_manual', 'diproses_manual', 'selesai_manual', 'aktif_manual', 'ditangguhkan_manual']);
+const VERIFIED_CUSTOMER_STATUSES = new Set(['disetujui_manual', 'diproses_manual', 'selesai_manual', 'aktif_manual', 'ditangguhkan_manual']);
+const DESTRUCTIVE_ACCESS_STATUSES = new Set(['akses_dicabut', 'slot_dilepas']);
 const PLAN_PRICE = Object.freeze({ whatsapp: 6000, telegram: 5000 });
 const TIER_ADDON = Object.freeze({ free: 0, standard: 3000, pro: 6000, ultra: 8000 });
 const TIER_LABEL = Object.freeze({ free: 'Free', standard: 'Standard', pro: 'Pro', ultra: 'Ultra' });
 const SERVICE_FEE = 129;
 const PLAN_LABEL = Object.freeze({ whatsapp: 'Bot WhatsApp', telegram: 'Bot Telegram' });
-const WALLET_LABEL = Object.freeze({ DANA: 'DANA', GoPay: 'GoPay' });
+const WALLET_LABEL = Object.freeze({ DANA: 'DANA', GoPay: 'GoPay', Gratis: 'Gratis' });
 const ORDER_STATUSES = Object.freeze({
+  menunggu_owner: 'Menunggu persetujuan owner (gratis)',
   menunggu_transfer: 'Menunggu transfer',
   perlu_verifikasi: 'Menunggu verifikasi manual',
   disetujui_manual: 'Disetujui owner secara manual',
   ditolak: 'Ditolak',
   diproses_manual: 'Diproses manual',
   selesai_manual: 'Selesai manual',
-  aktif_manual: 'Bot aktif manual (slot dipakai)',
+  aktif_manual: 'Bot aktif manual (status owner)',
+  ditangguhkan_manual: 'Akses ditangguhkan (slot tetap terpakai)',
+  akses_dicabut: 'Akses dicabut manual (slot dilepas)',
   daftar_tunggu: 'Daftar tunggu (belum ada slot)',
   slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)',
 });
@@ -62,18 +67,19 @@ function cookieValue(req, name) {
   return '';
 }
 function newDb(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return { conversations: [], orders: [], attachments: [], instances: [] };
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { conversations: [], orders: [], attachments: [], instances: [], auditLog: [] };
   const orders = Array.isArray(value.orders) ? value.orders : [];
   const oldInstances = Array.isArray(value.instances) ? value.instances : [];
   const instances = orders.filter((order) => SLOT_HOLDING_STATUSES.has(order.status)).map((order) => {
     const prior = oldInstances.find((instance) => instance.orderId === order.id);
-    return { id: order.id, orderId: order.id, state: order.status === 'aktif_manual' ? 'active' : 'reserved', createdAt: prior?.createdAt || order.createdAt, updatedAt: prior?.updatedAt || order.updatedAt };
+    return { id: order.id, orderId: order.id, state: order.status === 'aktif_manual' ? 'active' : order.status === 'ditangguhkan_manual' ? 'suspended' : 'reserved', createdAt: prior?.createdAt || order.createdAt, updatedAt: prior?.updatedAt || order.updatedAt };
   });
   return {
     conversations: Array.isArray(value.conversations) ? value.conversations : [],
     orders,
     attachments: Array.isArray(value.attachments) ? value.attachments : [],
     instances,
+    auditLog: Array.isArray(value.auditLog) ? value.auditLog.slice(-1000) : [],
   };
 }
 function rateLimit({ windowMs, max }) {
@@ -118,7 +124,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
   const storePath = path.join(dataDir, 'store.json');
   const uploadDir = path.join(dataDir, 'uploads');
   await fs.mkdir(uploadDir, { recursive: true, mode: 0o700 });
-  let db = { conversations: [], orders: [], attachments: [], instances: [] };
+  let db = { conversations: [], orders: [], attachments: [], instances: [], auditLog: [] };
   try { db = newDb(JSON.parse(await fs.readFile(storePath, 'utf8'))); }
   catch (error) { if (error.code !== 'ENOENT') throw new Error('Data store tidak dapat dibaca; perbaiki/restore data/store.json sebelum menyalakan server.'); }
   if (db.instances.length > configuredCustomerBotCap) throw new Error(`Kapasitas ${configuredCustomerBotCap} lebih kecil daripada ${db.instances.length} slot yang masih terpakai; bebaskan slot yang benar-benar sudah nonaktif dulu.`);
@@ -265,7 +271,7 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
     const tier = String(req.body?.tier || '');
     const days = Number(req.body?.days);
     const wallet = String(req.body?.wallet || '');
-    if (!Object.hasOwn(PLAN_PRICE, plan) || !Object.hasOwn(TIER_ADDON, tier) || !Number.isInteger(days) || days < 1 || days > 365 || !Object.hasOwn(WALLET_LABEL, wallet)) {
+    if (!Object.hasOwn(PLAN_PRICE, plan) || !Object.hasOwn(TIER_ADDON, tier) || !Number.isInteger(days) || days < 1 || days > 365 || (tier !== 'free' && !Object.hasOwn(WALLET_LABEL, wallet))) {
       return res.status(400).json({ error: 'Jenis bot, paket, masa aktif (1–365 hari), atau metode pembayaran tidak valid.' });
     }
     let result;
@@ -274,26 +280,27 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
         const full = getCapacity().available === 0;
         const createdAt = new Date().toISOString();
         let attachment = null;
-        if (!full) {
+        if (!full && tier !== 'free') {
           pendingAdmissions += 1;
           try { attachment = await saveAttachment(req.file, req.conversation.id); }
           catch (error) { pendingAdmissions -= 1; throw Object.assign(error, { publicStatus: error.status || 400 }); }
         }
         const id = crypto.randomUUID();
-        const status = full ? 'daftar_tunggu' : (attachment ? 'perlu_verifikasi' : 'menunggu_transfer');
+        const effectiveWallet = tier === 'free' ? 'Gratis' : wallet;
+        const status = full ? 'daftar_tunggu' : tier === 'free' ? 'menunggu_owner' : (attachment ? 'perlu_verifikasi' : 'menunggu_transfer');
         const order = {
-          id, conversationId: req.conversation.id, plan, tier, days, wallet,
-          priceIDR: !full && days === 25 ? PLAN_PRICE[plan] + TIER_ADDON[tier] + SERVICE_FEE : null,
+          id, conversationId: req.conversation.id, plan, tier, days, wallet: effectiveWallet,
+          priceIDR: tier === 'free' ? 0 : !full && days === 25 ? PLAN_PRICE[plan] + TIER_ADDON[tier] + SERVICE_FEE : null,
           status, proofAttachmentId: attachment?.id || null, createdAt, updatedAt: createdAt,
         };
         const text = full
           ? `Slot bot sedang penuh (${getCapacity().reserved}/${configuredCustomerBotCap}). Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari masuk daftar tunggu saja. Ini belum menjadi pesanan, belum ada biaya, jangan transfer. Bukti yang dikirim tidak disimpan. Owner akan menghubungi jika slot tersedia.`
-          : `Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari · ${wallet}${order.priceIDR !== null ? ` · total nominal draft Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (sudah termasuk biaya layanan Rp${new Intl.NumberFormat('id-ID').format(SERVICE_FEE)})` : ' · total menunggu konfirmasi owner'}${attachment ? ' · bukti gambar dilampirkan' : ''}. Menunggu konfirmasi owner; QR statis tidak memverifikasi pembayaran.`;
+          : tier === 'free' ? `Permintaan ${PLAN_LABEL[plan]} · paket Free · ${days} hari · total Rp0. Tidak ada biaya dan tidak perlu transfer; menunggu persetujuan owner.` : `Permintaan ${PLAN_LABEL[plan]} · paket ${TIER_LABEL[tier]} (${tier}) · ${days} hari · ${wallet}${order.priceIDR !== null ? ` · total nominal draft Rp${new Intl.NumberFormat('id-ID').format(order.priceIDR)} (sudah termasuk biaya layanan Rp${new Intl.NumberFormat('id-ID').format(SERVICE_FEE)})` : ' · total menunggu konfirmasi owner'}${attachment ? ' · bukti gambar dilampirkan' : ''}. Menunggu konfirmasi owner; QR statis tidak memverifikasi pembayaran.`;
         const message = { id: crypto.randomUUID(), sender: 'customer', text, attachmentId: attachment?.id || null, createdAt };
         db.orders.push(order);
         if (!full) {
           db.instances.push({ id: order.id, orderId: order.id, state: 'reserved', createdAt, updatedAt: createdAt });
-          pendingAdmissions -= 1;
+          if (tier !== 'free') pendingAdmissions -= 1;
         }
         req.conversation.messages.push(message); req.conversation.updatedAt = createdAt;
         await save();
@@ -359,30 +366,44 @@ export async function createApp({ dataDir = path.join(ROOT, 'data'), ownerPasswo
     const orders = [...db.orders].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map((order) => ({
       id: order.id, conversationId: order.conversationId, plan: order.plan, tier: order.tier || 'free', days: order.days,
       wallet: order.wallet, priceIDR: order.priceIDR, status: order.status, proofAttachmentId: order.proofAttachmentId,
-      createdAt: order.createdAt,
+      createdAt: order.createdAt, verifiedAt: order.verifiedAt || null, assignedAt: order.assignedAt || null, revokedAt: order.revokedAt || null,
     }));
-    res.json({ orders, statuses: ORDER_STATUSES, capacity: getCapacity() });
+    const customers = db.orders.filter((order) => VERIFIED_CUSTOMER_STATUSES.has(order.status)).map((order) => ({
+      orderId: order.id, conversationId: order.conversationId, plan: order.plan, tier: order.tier || 'free', days: order.days,
+      status: order.status, verifiedAt: order.verifiedAt || order.updatedAt, assignedAt: order.assignedAt || null, updatedAt: order.updatedAt,
+    })).sort((a,b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    res.json({ orders, customers, statuses: ORDER_STATUSES, capacity: getCapacity(), audit: db.auditLog.slice(-20).reverse() });
   });
   app.patch('/api/admin/orders/:id', requireOwner, requireOwnerMutation, async (req, res) => {
     const order = db.orders.find((item) => item.id === req.params.id);
     const status = String(req.body?.status || '');
     if (!order) return res.status(404).json({ error: 'Pesanan tidak ditemukan.' });
     if (!Object.hasOwn(ORDER_STATUSES, status)) return res.status(400).json({ error: 'Status tidak valid.' });
-    const wasHolding = SLOT_HOLDING_STATUSES.has(order.status);
+    const previousStatus = order.status;
+    const wasHolding = SLOT_HOLDING_STATUSES.has(previousStatus);
+    const requiresRevokeConfirmation = DESTRUCTIVE_ACCESS_STATUSES.has(status) || (status === 'ditolak' && wasHolding && VERIFIED_CUSTOMER_STATUSES.has(previousStatus));
+    if (requiresRevokeConfirmation && req.body?.confirmRevoke !== true) return res.status(400).json({ error: 'Pencabutan akses/slot perlu konfirmasi owner terlebih dahulu.' });
     const willHold = SLOT_HOLDING_STATUSES.has(status);
     if (!wasHolding && willHold && getCapacity().available === 0) return res.status(409).json({ error: 'Kapasitas penuh. Slot ini tetap di daftar tunggu sampai slot benar-benar tersedia.', capacity: getCapacity() });
     order.status = status; order.updatedAt = new Date().toISOString();
-    if (!wasHolding && willHold) db.instances.push({ id: order.id, orderId: order.id, state: status === 'aktif_manual' ? 'active' : 'reserved', createdAt: order.updatedAt, updatedAt: order.updatedAt });
+    if (VERIFIED_CUSTOMER_STATUSES.has(status) && !order.verifiedAt) order.verifiedAt = order.updatedAt;
+    if (status === 'aktif_manual' && !order.assignedAt) order.assignedAt = order.updatedAt;
+    if (requiresRevokeConfirmation) { order.revokedAt = order.updatedAt; order.assignedAt = null; }
+    if (!wasHolding && willHold) db.instances.push({ id: order.id, orderId: order.id, state: status === 'aktif_manual' ? 'active' : status === 'ditangguhkan_manual' ? 'suspended' : 'reserved', createdAt: order.updatedAt, updatedAt: order.updatedAt });
     else if (wasHolding && !willHold) db.instances = db.instances.filter((instance) => instance.orderId !== order.id);
-    else if (willHold) { const instance = db.instances.find((item) => item.orderId === order.id); if (instance) { instance.state = status === 'aktif_manual' ? 'active' : 'reserved'; instance.updatedAt = order.updatedAt; } }
-
+    else if (willHold) { const instance = db.instances.find((item) => item.orderId === order.id); if (instance) { instance.state = status === 'aktif_manual' ? 'active' : status === 'ditangguhkan_manual' ? 'suspended' : 'reserved'; instance.updatedAt = order.updatedAt; } }
+    if (previousStatus !== status) {
+      db.auditLog.push({ id: crypto.randomUUID(), actor: 'owner', action: requiresRevokeConfirmation ? 'revoke_access' : status === 'ditangguhkan_manual' ? 'suspend_access' : status === 'aktif_manual' ? 'restore_or_activate' : 'order_status_change', orderId: order.id, conversationId: order.conversationId, previousStatus, status, createdAt: order.updatedAt });
+      db.auditLog = db.auditLog.slice(-1000);
+    }
     const conversation = findConversation(order.conversationId);
-    if (conversation) {
-      const message = { id: crypto.randomUUID(), sender: 'owner', text: `Pembaruan pesanan: ${ORDER_STATUSES[status]}. Status dicatat manual oleh owner; aktivasi bot otomatis belum tersedia.`, attachmentId: null, createdAt: order.updatedAt };
+    if (conversation && previousStatus !== status) {
+      const message = { id: crypto.randomUUID(), sender: 'owner', text: `Pembaruan pesanan: ${ORDER_STATUSES[status]}. Perubahan ini adalah catatan akses/pesanan lokal; backend provisioning bot pelanggan belum dihubungkan.`, attachmentId: null, createdAt: order.updatedAt };
       conversation.messages.push(message); conversation.updatedAt = message.createdAt;
     }
-    await save(); res.json({ ok: true, status, label: ORDER_STATUSES[status], capacity: getCapacity() });
+    await save(); res.json({ ok: true, status, label: ORDER_STATUSES[status], capacity: getCapacity(), accessEnforcedByWorker: false });
   });
+  app.get('/api/admin/audit', requireOwner, (req, res) => res.json({ entries: db.auditLog.slice(-100).reverse() }));
   app.get('/api/admin/pairing-code', requireOwner, requireOwnerMutation, async (req, res) => {
     const file = path.join(dataDir, 'pairing-code.json');
     let pairing;

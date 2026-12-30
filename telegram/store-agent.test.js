@@ -47,7 +47,7 @@ test('store bot ignores group messages and group callbacks',async t=>{
 });
 
 test('support menu keeps contact phone in help-only context',async t=>{
-  const f=await fixture({SUPPORT_PHONE:'085194654911',STORE_SUPPORT_NAME:'Firly'});t.after(f.cleanup);
+  const f=await fixture({SUPPORT_PHONE:'TEST-SUPPORT-NUMBER',STORE_SUPPORT_NAME:'Support'});t.after(f.cleanup);
   await f.call({update_id:30,message:{chat:{id:123,type:'private'},from:{id:123,first_name:'Lina'},text:'/start'}});
-  await f.callback('menu:support');assert.match(f.lastText(),/Firly/);assert.match(f.lastText(),/085194654911/);assert.match(f.lastText(),/bukan nomor akses\/owner bot/);
+  await f.callback('menu:support');assert.match(f.lastText(),/Support/);assert.match(f.lastText(),/TEST-SUPPORT-NUMBER/);assert.match(f.lastText(),/bukan nomor akses\/owner bot/);
 });

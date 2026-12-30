@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../scripts/load-env.js';
 import { startStoreTelegramPolling } from './store-agent.js';
 
 if (!process.env.TELEGRAM_STORE_BOT_TOKEN) {

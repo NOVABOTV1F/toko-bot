@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../scripts/load-env.js';
 import { startPrivateTelegramPolling } from './private-agent.js';
 
 if (!process.env.TELEGRAM_OWNER_BOT_TOKEN || !process.env.OWNER_CHAT_ID) {

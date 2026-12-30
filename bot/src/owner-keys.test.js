@@ -9,7 +9,7 @@ const fakeNaze = 'nz_live_test_key_0123456789';
 const fakeDkey = 'dkeysk-bansos-test_key_0123456789';
 const legacyFakeDkey = 'sk-bansos-test_key_0123456789';
 const fakeGemini = 'fake_gemini_secret_for_tests_123456';
-const envNames = ['OWNER_NUMBER','NAZE_API_KEY','DKEY_API_KEY','AI_GEMINI_KEY_1','AI_GEMINI_KEY_2','AI_GEMINI_ACTIVE_SLOT','AI_GROQ_KEY_2','AI_GROQ_ACTIVE_SLOT','AI_OPENROUTER_KEY_1','AI_OPENROUTER_ACTIVE_SLOT','DEFAULT_AI_PROVIDER'];
+const envNames = ['ENV_FILE','OWNER_NUMBER','NAZE_API_KEY','DKEY_API_KEY','AI_GEMINI_KEY_1','AI_GEMINI_KEY_2','AI_GEMINI_ACTIVE_SLOT','AI_GROQ_KEY_2','AI_GROQ_ACTIVE_SLOT','AI_OPENROUTER_KEY_1','AI_OPENROUTER_ACTIVE_SLOT','DEFAULT_AI_PROVIDER'];
 function saveEnv() { return Object.fromEntries(envNames.map(name => [name, process.env[name]])); }
 function restoreEnv(saved) { for (const name of envNames) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; } }
 
@@ -18,6 +18,7 @@ test('owner key format validation does not echo submitted secrets', () => {
   assert.equal(validatePrivateKey('dkey', fakeDkey), null);
   assert.equal(validatePrivateKey('dkey', legacyFakeDkey), null);
   assert.equal(validateAIKey('1', 2, fakeGemini), null);
+  assert.equal(validateAIKey('v1', 2, fakeGemini), null);
   const error = validatePrivateKey('naze', fakeDkey);
   assert.match(error, /prefix/); assert.doesNotMatch(error, new RegExp(fakeDkey));
   const invalid = validateAIKey('9', 1, fakeGemini);
@@ -39,7 +40,10 @@ test('owner AI key slots persist privately, show only masks, and use explicit se
     assert.match(body, /AI_GEMINI_KEY_2=fake_gemini_secret/);
     assert.match(body, /AI_GEMINI_ACTIVE_SLOT=2/);
     const slots = listAIKeySlots();
+    assert.equal(slots[0].code, 'v1');
     assert.equal(slots[0].slots.length, 3);
+    assert.equal(slots[0].slots[1].slotId, 'v1-2');
+    assert.equal(slots[0].slots[1].env, 'AI_GEMINI_KEY_2');
     assert.equal(slots[0].slots[1].active, true);
     assert.equal(slots[0].slots[1].configured, true);
     assert.notEqual(slots[0].slots[1].masked, fakeGemini);
@@ -47,6 +51,20 @@ test('owner AI key slots persist privately, show only masks, and use explicit se
     assert.deepEqual(await setActiveAIKey('1', 2, env), { provider: 'Gemini', slot: 2 });
     assert.deepEqual(await setDefaultAIProvider('1', env), { id: 'gemini', label: 'Gemini' });
     assert.equal(process.env.DEFAULT_AI_PROVIDER, 'gemini');
+  } finally { restoreEnv(saved); await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('owner key updates default to the configured linadigital.env path', async () => {
+  const saved = saveEnv(), dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lina-env-name-'));
+  try {
+    restoreEnv(Object.fromEntries(envNames.map(name => [name, undefined])));
+    const target = path.join(dir, 'linadigital.env');
+    process.env.ENV_FILE = target;
+    await storeAIKey('v1', 1, fakeGemini);
+    const body = await fs.readFile(target, 'utf8');
+    assert.match(body, /AI_GEMINI_KEY_1=fake_gemini_secret/);
+    assert.match(body, /AI_GEMINI_ACTIVE_SLOT=1/);
+    assert.equal((await fs.stat(target)).mode & 0o777, 0o600);
   } finally { restoreEnv(saved); await fs.rm(dir, { recursive: true, force: true }); }
 });
 
@@ -62,6 +80,18 @@ test('legacy key rotation atomically persists a private env file without exposin
     assert.deepEqual(result, { env: 'NAZE_API_KEY', label: 'NaZe' }); assert.equal(process.env.NAZE_API_KEY, fakeNaze);
     if (prior === undefined) delete process.env.NAZE_API_KEY; else process.env.NAZE_API_KEY = prior;
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+test('general owner AI keys are not exposed through non-owner WhatsApp chats', async () => {
+  const saved=saveEnv(),oldFetch=globalThis.fetch;
+  process.env.OWNER_NUMBER='628765432100';process.env.AI_GEMINI_KEY_1=fakeGemini;
+  let calls=0;globalThis.fetch=async()=>{calls++;return new Response('{}',{status:200});};
+  const {handleMessages}=await import('./handlers.js');
+  const sent=[];const sock={sendMessage:async(...args)=>{sent.push(args);return {key:{id:'test'}};}};
+  try {
+    await handleMessages(sock,[{key:{remoteJid:'628000000001@s.whatsapp.net'},message:{conversation:'.ai hi'}}]);
+    assert.equal(calls,0);assert.match(sent.at(-1)[1].text,/hanya tersedia untuk owner/i);
+  } finally {globalThis.fetch=oldFetch;restoreEnv(saved);}
 });
 
 test('owner key commands are owner-only and the list masks configured values', async () => {

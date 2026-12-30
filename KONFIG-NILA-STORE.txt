@@ -3,41 +3,44 @@ Status: beberapa bagian sudah disiapkan di source; pembayaran, deployment, dan s
 
 PENTING
 - Website bisa dipasang di hosting statis; API/chat/order tetap perlu backend Node.js yang hidup di server/Pterodactyl.
-- Untuk QR, unggah foto milikmu dengan nama persis public/allpayment.png. Belum ada QR asli di repo ini.
-- QR statis tidak bisa mengunci nominal otomatis. Website hanya menghitung nominal order; pembeli harus memasukkan nominal itu sendiri. Owner memeriksa pembayaran manual.
-- Jangan isi token Telegram, API key, password, kode pairing, atau secret ke file ini.
+- QR belum disiapkan. Bot Telegram memakai nomor DANA/GoPay yang ditetapkan privat di environment; kosong berarti metode tersebut tidak tersedia. Pembayaran tetap manual dan hanya dianggap terverifikasi setelah owner memeriksa bukti.
+- Website lama masih punya tempat placeholder QR untuk masa depan, tetapi jangan tampilkan/unggah QR sebagai metode aktif tanpa keputusan owner; tidak ada deteksi otomatis.
+- Jangan isi token Telegram, API key, password, atau secret ke file ini. Setup aktif Telegram-only; nomor owner/pairing WhatsApp tidak dipakai.
 - Secret hanya dimasukkan ke Environment Variables panel server yang privat. Jangan kirim lewat chat atau commit ke GitHub.
 - Jangan menjanjikan pembayaran terverifikasi atau bot pelanggan aktif sebelum backend terkait benar-benar dipasang dan diuji.
 
 ============================================================
-1) PROVIDER AI: 3 SLOT BASE URL + 3 SLOT KEY PER PROVIDER
+1) PROVIDER AI KHUSUS OWNER: 3 PROVIDER, KEY SLOT BERLABEL
 ============================================================
+
+Pemetaan nama owner:
+v1 = Gemini, v2 = Groq, v3 = OpenRouter.
 
 Gemini:
 AI_GEMINI_BASE_URL_1=https://generativelanguage.googleapis.com/v1beta
 AI_GEMINI_BASE_URL_2=https://generativelanguage.googleapis.com/v1beta
 AI_GEMINI_BASE_URL_3=https://generativelanguage.googleapis.com/v1beta
-AI_GEMINI_KEY_1=
-AI_GEMINI_KEY_2=
-AI_GEMINI_KEY_3=
+AI_GEMINI_KEY_1=  # v1-1
+AI_GEMINI_KEY_2=  # v1-2, isi kalau menambah slot
+AI_GEMINI_KEY_3=  # v1-3, isi kalau menambah slot
 AI_GEMINI_ACTIVE_SLOT=1
 
 Groq:
 AI_GROQ_BASE_URL_1=https://api.groq.com/openai/v1
 AI_GROQ_BASE_URL_2=https://api.groq.com/openai/v1
 AI_GROQ_BASE_URL_3=https://api.groq.com/openai/v1
-AI_GROQ_KEY_1=
-AI_GROQ_KEY_2=
-AI_GROQ_KEY_3=
+AI_GROQ_KEY_1=  # v2-1
+AI_GROQ_KEY_2=  # v2-2, isi kalau menambah slot
+AI_GROQ_KEY_3=  # v2-3, isi kalau menambah slot
 AI_GROQ_ACTIVE_SLOT=1
 
 OpenRouter:
 AI_OPENROUTER_BASE_URL_1=https://openrouter.ai/api/v1
 AI_OPENROUTER_BASE_URL_2=https://openrouter.ai/api/v1
 AI_OPENROUTER_BASE_URL_3=https://openrouter.ai/api/v1
-AI_OPENROUTER_KEY_1=
-AI_OPENROUTER_KEY_2=
-AI_OPENROUTER_KEY_3=
+AI_OPENROUTER_KEY_1=  # v3-1
+AI_OPENROUTER_KEY_2=  # v3-2, isi kalau menambah slot
+AI_OPENROUTER_KEY_3=  # v3-3, isi kalau menambah slot
 AI_OPENROUTER_ACTIVE_SLOT=1
 
 DEFAULT_AI_PROVIDER=auto
@@ -45,8 +48,7 @@ AI_MODEL_GEMINI=gemini-3.5-flash-lite
 AI_MODEL_GROQ=llama-3.3-70b-versatile
 AI_MODEL_OPENROUTER=openai/gpt-oss-120b:free
 
-Provider 1=Gemini, 2=Groq, 3=OpenRouter. Slot kosong dilewati. Jangan mengisi key palsu.
-HTTP 429 tidak boleh memicu rotasi key/provider untuk mengakali batas provider.
+Tiga key awal yang dimaksud: v1-1, v2-1, v3-1. Auto bergantian antar provider setelah jawaban berhasil; key slot 2–3 dibiarkan kosong sampai owner menambahkannya di panel server privat. HTTP 429 berhenti pada request itu dan tidak mencoba key/provider lain. Key tidak diterima lewat chat dan tidak dicetak oleh agent.
 
 ============================================================
 2) HARGA, PAKET, DAN MASA AKTIF
@@ -110,7 +112,7 @@ Website pelanggan boleh tetap di hosting statis. Jalur koneksi yang dirancang:
 1. Website statis: jalankan `npm run build:static`, unggah folder `dist/`, lalu isi `window.TOKO_CONFIG.apiBase` di public/config.js sebelum build dengan origin backend HTTPS, misalnya https://api.domain-kamu.tld (tanpa path /api).
 2. Backend Node/Pterodactyl: set `WEB_ORIGINS` ke origin website secara persis, misalnya https://domain-kamu.tld. Beberapa origin dipisah koma. Backend menolak preflight dari origin yang tidak diizinkan.
 3. Pertahankan volume persistent untuk folder data/. Jalankan backend dengan HTTPS/reverse proxy dan Node 22+. Jangan pakai GitHub Pages sebagai API server.
-4. Agar QR terlihat di website, unggah file `allpayment.png` ke lokasi aset website sebagai `/assets/allpayment.png` (di repo ini: `public/allpayment.png`). Foto QR belum tersedia, jadi placeholder akan tetap tampil.
+4. Website masih memuat placeholder QR legacy. Saat ini QR tidak tersedia; bot Telegram hanya menampilkan metode DANA/GoPay yang nomor tujuan sebenarnya telah dikonfigurasi. Jangan gunakan nomor bantuan sebagai tujuan pembayaran.
 5. Bila website dan API memakai origin yang sama, biarkan `apiBase` kosong; konfigurasi CORS tidak diperlukan.
 
 Deployment/host belum disetel dari sini karena domain website, origin server, dan akses Pterodactyl belum diberikan. Jangan letakkan token server di konfigurasi frontend/browser.
@@ -128,22 +130,22 @@ Aturan operasional yang harus dipatuhi:
 - Website memakai registri/penghitung slot server-side dan antrean serial admission dalam satu proses Node. Karena store JSON lokal tidak koordinasi lintas replica, jalankan satu backend process; sebelum scale-out gunakan database dengan transaksi/unique reservation.
 - Sebelum customer downloader aktif, limiter bersama WhatsApp + Telegram: 1 unduhan aktif per server, paling banyak 2 antrean; tolak/retry selebihnya. Batas ini belum runtime-enforced pada handler sekarang.
 
-Status implementasi: checkout website menerima permintaan/waitlist dan kapasitas server-side dibatasi; proses ini belum membuat atau mengelola customer bot otomatis. Checkout Telegram pelanggan dan pengubahan kapasitas lewat agent masih rencana, belum live. AI agent tidak tersambung ke API metrik Pterodactyl.
+Status implementasi: website menerima permintaan/waitlist dengan batas kapasitas server-side. Bot Telegram pelanggan memiliki menu beli/deposit/saldo/transfer dan order manual memakai file state terpisah; ia tidak mengubah kapasitas website. Kedua alur belum memprovision bot otomatis. AI agent tidak tersambung ke API metrik Pterodactyl.
 
 ============================================================
 6) CHECKOUT DAN ALUR TELEGRAM
 ============================================================
 
-Website: pengguna pilih WhatsApp/Telegram, paket, 25 hari, dan DANA/GoPay; total dihitung dan dikirim ke backend order. Status menunggu verifikasi owner, bukan lunas otomatis. QR dipasang manual sebagai allpayment.png.
-Telegram: bot sekarang masih agen owner-only. Checkout Telegram pelanggan dan daftar bot milik pelanggan belum terhubung. Target selanjutnya adalah panggil backend order yang sama, agar website dan Telegram baca/tulis satu sumber data; tiap order harus terkait Telegram user ID dan akses per-user. Pembelian/upgrade server dan kenaikan CUSTOMER_BOT_CAP tidak boleh dilakukan agent tanpa konfirmasi eksplisit owner; sebelum kapasitas dinaikkan, cek metrik aktual dan kesehatan server.
+Website: pengguna mengirim permintaan WhatsApp/Telegram, paket, durasi dan metode DANA/GoPay. Status hanya menunggu verifikasi owner; file QR `allpayment.png` belum tersedia dan tidak dianggap pembayaran live. Bot Telegram pelanggan memakai nomor DANA/GoPay dari environment, bila telah dikonfigurasi; klaim bayar dan bukti tetap ditinjau manual.
+Telegram: `@NILADIGITAL_bot` sekarang memiliki alur pelanggan terpisah: profil/saldo/poin, beli Telegram/WA, paket, durasi 25–50 hari, order manual, bukti pembayaran, deposit, transfer, VIP, bantuan, Bot Saya, dan redeem. Data disimpan per user di `data/telegram-store.json`; website masih memakai state terpisah, belum ada satu database bersama. Pembelian/upgrade server dan kenaikan CUSTOMER_BOT_CAP tidak boleh dilakukan agent tanpa konfirmasi eksplisit owner; sebelum kapasitas dinaikkan, cek metrik aktual dan kesehatan server.
 Jangan minta password, token bot, API key, atau OTP melalui chat. Token pelanggan (jika kelak diperlukan) hanya melalui form HTTPS privat/secret manager, tersimpan terisolasi dan tidak muncul di log.
 
 ============================================================
 7) BACKUP TEKS, RISET, DAN NOTIFIKASI
 ============================================================
 
-Rancangan yang diminta: simpan memori percakapan hanya sebagai ringkasan teks singkat per user; jangan backup media. Hasil riset detail disimpan sebagai catatan terpisah berisi query, sumber/link, temuan, waktu mulai/selesai, dan durasi aktual. Bot harus mengirim waktu mulai/selesai dan elapsed time aktual, bukan estimasi atau progress palsu, ke user yang meminta; jika diposting ke channel, bot perlu izin admin/channel ID yang benar dan tetap menjaga pemisahan user.
-Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 riset terakhir, timestamp mulai/selesai dan elapsed time aktual untuk perintah /search, /ytscan, /ytmusicsearch, serta /riset-terakhir dan /lupamemori. Salinan channel owner-only opsional memakai RESEARCH_CHANNEL_ID; channel ID dan hak bot untuk mengirim belum dikonfigurasi/dicoba. Belum ada riset agent otonom, notifikasi ke user ID lain, atau pembelian/daftar bot multi-user. Lampiran/media tidak ikut disimpan ke backup teks.
+Rancangan yang diminta: simpan memori percakapan hanya sebagai ringkasan teks singkat di DM owner; jangan backup media. Hasil riset detail tersimpan lokal untuk owner, termasuk query, sumber/link, temuan, waktu mulai/selesai, dan durasi aktual. Agent tidak memposting hasil ke channel atau user lain.
+Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 riset terakhir, timestamp mulai/selesai dan elapsed time aktual untuk perintah /search, /ytscan, /ytmusicsearch, serta /riset-terakhir dan /lupamemori. Riset dan memory hanya diproses/diarsipkan di DM owner, tanpa salinan ke channel atau user lain. Belum ada riset agent otonom, notifikasi ke user ID lain, atau pembelian/daftar bot multi-user. Lampiran/media tidak ikut disimpan ke backup teks.
 
 ============================================================
 8) ENV PRIVAT & KETERBATASAN AKTIF
@@ -151,9 +153,13 @@ Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 
 
 Batas bot pelanggan awal (slot/instance): CUSTOMER_BOT_CAP=2
 Persetujuan tepat untuk kenaikan batas (isi hanya sesudah cek resource aktual dan konfirmasi owner): CAPACITY_APPROVED_CAP=2
-Owner Telegram numeric chat ID (isi di panel server saja): OWNER_CHAT_ID=
-Token bot Telegram Lina (isi di panel server saja): TELEGRAM_BOT_TOKEN=
+Owner Telegram numeric chat ID disimpan privat di linadigital.env sebagai OWNER_CHAT_ID.
+Bot pembelian pelanggan: @NILADIGITAL_bot; `TELEGRAM_STORE_BOT_TOKEN` mengaktifkan poller toko. Set `TELEGRAM_STORE_MODE=polling` (host Node) atau `webhook` + `TELEGRAM_STORE_WEBHOOK_SECRET` (endpoint `/api/telegram/store-webhook`). Owner agent memakai token terpisah.
+Agent AI khusus owner: @AccountStoreID_bot; token env TELEGRAM_OWNER_BOT_TOKEN, hanya akses owner ID.
 Origin website statis (opsional): WEB_ORIGINS=
-Channel ID arsip riset owner-only (opsional): RESEARCH_CHANNEL_ID=
 
-Source saat ini sudah memiliki desain website, build statis `npm run build:static`, hitung nominal paket 25 hari, order website, allowlist CORS, tampilan QR yang menunggu file allpayment.png, backup teks/arsip riset owner-only dan elapsed time real untuk perintah search. Pembayaran gateway/auto-verification, deployment statis/Pterodactyl, checkout Telegram, provisioning/daftar bot pelanggan, auto ON/Restart/OFF, penegakan kuota/durasi dinamis, limiter unduhan global, metrik Pterodactyl via agent, posting channel karena ID belum disetel, atau OAuth Gmail/YouTube belum tersedia. Batas slot checkout website sudah ditegakkan pada satu proses backend.
+Kontak bantuan diatur privat melalui SUPPORT_PHONE. Bukan OWNER_NUMBER, PAIRING_NUMBER, atau kredensial akses bot. WhatsApp dinonaktifkan untuk setup saat ini.
+
+Mode uji server trial 1 GB RAM / CPU 100% / disk 3 GB: SMOKE_TEST_MODE=1, media maksimal 8 MB dan 5 detik, 1 pekerjaan aktif + maksimal 6 antrean. Jangan tes downloader besar atau beberapa bot pelanggan bersamaan.
+
+Source saat ini memiliki website, build statis `npm run build:static`, order website, serta alur toko Telegram terpisah dengan menu, harga/stok konfigurasional, pembayaran manual DANA/GoPay, saldo/deposit/transfer/poin loyalty dan review owner. Free selalu Rp0. Nomor tujuan pembayaran, harga per durasi, stok, dan terms VIP sengaja kosong sampai owner menetapkannya; pembayaran otomatis dan provisioning bot belum tersedia. Website belum berbagi database transaksi dengan bot Telegram. Selain itu tersedia allowlist CORS, backup teks/arsip riset owner-only dan elapsed time real untuk perintah search. Pembayaran gateway/auto-verification, unified website/Telegram database, secure custom token-submission portal, provisioning/daftar bot otomatis, auto ON/Restart/OFF, penegakan kuota/durasi dinamis, limiter unduhan global, metrik Pterodactyl via agent, posting ke channel dinonaktifkan untuk menjaga agent privat, atau OAuth Gmail/YouTube belum tersedia. Batas slot checkout website sudah ditegakkan pada satu proses backend.

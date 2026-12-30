@@ -1,7 +1,7 @@
 const $ = (selector) => document.querySelector(selector);
 const state = { loggedIn: false, selected: '', timer: null, statuses: {} };
 const csrf = { 'X-Nila-Request': 'owner' };
-const statusLabels = { menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual', aktif_manual: 'Bot aktif manual (slot dipakai)', daftar_tunggu: 'Daftar tunggu (belum ada slot)', slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)' };
+const statusLabels = { menunggu_owner: 'Menunggu persetujuan owner (gratis)', menunggu_transfer: 'Menunggu transfer', perlu_verifikasi: 'Menunggu verifikasi manual', disetujui_manual: 'Disetujui owner secara manual', ditolak: 'Ditolak', diproses_manual: 'Diproses manual', selesai_manual: 'Selesai manual', aktif_manual: 'Bot aktif manual (status owner)', ditangguhkan_manual: 'Akses ditangguhkan (slot tetap terpakai)', akses_dicabut: 'Akses dicabut manual (slot dilepas)', daftar_tunggu: 'Daftar tunggu (belum ada slot)', slot_dilepas: 'Slot dilepas (bot nonaktif/kedaluwarsa)' };
 
 async function api(url, options = {}) {
   const isForm = options.body instanceof FormData;
@@ -57,8 +57,11 @@ function renderOrders(orders) {
     const status = document.createElement('select'); status.setAttribute('aria-label', `Status pesanan ${order.id.slice(0, 8)}`);
     for (const [value, label] of Object.entries(state.statuses)) { const option = document.createElement('option'); option.value = value; option.textContent = label; option.selected = value === order.status; status.append(option); }
     status.addEventListener('change', async () => {
+      const nextStatus = status.value;
+      const confirmRevoke = ['akses_dicabut', 'slot_dilepas'].includes(nextStatus) || (nextStatus === 'ditolak' && ['disetujui_manual', 'diproses_manual', 'selesai_manual', 'aktif_manual', 'ditangguhkan_manual'].includes(order.status));
+      if (confirmRevoke && !window.confirm(`Konfirmasi cabut akses/slot untuk pesanan ${order.id.slice(0, 8)}? Catatan lokal ini tidak otomatis mematikan worker bot.`)) { status.value = order.status; return; }
       status.disabled = true;
-      try { await api(`/api/admin/orders/${encodeURIComponent(order.id)}`, { method: 'PATCH', headers: csrf, body: JSON.stringify({ status: status.value }) }); await loadOrders(); await loadConversations(); if (state.selected === order.conversationId) await loadMessages(); }
+      try { await api(`/api/admin/orders/${encodeURIComponent(order.id)}`, { method: 'PATCH', headers: csrf, body: JSON.stringify({ status: nextStatus, ...(confirmRevoke ? { confirmRevoke: true } : {}) }) }); await loadOrders(); await loadConversations(); if (state.selected === order.conversationId) await loadMessages(); }
       catch (error) { toast(error.message, true); status.value = order.status; }
       finally { status.disabled = false; }
     });
@@ -68,7 +71,26 @@ function renderOrders(orders) {
     card.append(status); box.append(card);
   }
 }
-async function loadOrders() { const data = await api('/api/admin/orders'); state.statuses = data.statuses; const cap = data.capacity; $('#capacity-summary').textContent = `Slot dipesan/aktif: ${cap.reserved}/${cap.max} · tersedia: ${cap.available} · antrean: ${cap.waitlist}. Batas keras 4; peningkatan di atas 2 perlu verifikasi resource dan kesehatan server.`; renderOrders(data.orders); }
+function renderCustomers(customers) {
+  const box = $('#verified-customers'); clear(box);
+  if (!customers.length) { const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'Belum ada pelanggan berstatus disetujui/diproses/aktif. Permintaan yang belum diverifikasi tidak ditampilkan sebagai pelanggan.'; box.append(empty); return; }
+  for (const customer of customers) {
+    const card = document.createElement('article'); card.className = 'owner-order';
+    const title = document.createElement('h3'); title.textContent = `${customer.plan === 'whatsapp' ? 'WhatsApp' : 'Telegram'} · ${(customer.tier || 'free').toUpperCase()} · ${customer.days} hari`;
+    const meta = document.createElement('p'); meta.textContent = `${statusLabels[customer.status] || customer.status} · Chat ${customer.conversationId.slice(0, 8)} · Order ${customer.orderId.slice(0, 8)}`;
+    const times = document.createElement('p'); times.className = 'owner-muted'; times.textContent = `Terverifikasi: ${time(customer.verifiedAt)}${customer.assignedAt ? ` · Status aktif dicatat: ${time(customer.assignedAt)}` : ' · Belum dicatat aktif'}`;
+    card.append(title, meta, times); box.append(card);
+  }
+}
+function renderAudit(entries) {
+  const box = $('#owner-audit'); clear(box);
+  if (!entries.length) { const empty = document.createElement('p'); empty.className = 'empty-state'; empty.textContent = 'Belum ada perubahan status yang dicatat.'; box.append(empty); return; }
+  for (const entry of entries) {
+    const row = document.createElement('p'); row.className = 'audit-entry';
+    row.textContent = `${time(entry.createdAt)} · ${entry.action} · order ${entry.orderId.slice(0, 8)} · ${statusLabels[entry.previousStatus] || entry.previousStatus} → ${statusLabels[entry.status] || entry.status}`; box.append(row);
+  }
+}
+async function loadOrders() { const data = await api('/api/admin/orders'); state.statuses = data.statuses; const cap = data.capacity; $('#capacity-summary').textContent = `Slot dipesan/aktif: ${cap.reserved}/${cap.max} · tersedia: ${cap.available} · antrean: ${cap.waitlist}. Batas keras 4; peningkatan di atas 2 perlu verifikasi resource dan kesehatan server.`; renderOrders(data.orders); renderCustomers(data.customers || []); renderAudit(data.audit || []); }
 async function refresh() { if (!state.loggedIn) return; try { await Promise.all([loadConversations(), loadOrders()]); if (state.selected) await loadMessages(); } catch (error) { if (error.message.includes('Login owner')) logout(); } }
 function toast(text, error = false) { const node = document.createElement('div'); node.className = `toast${error ? ' error' : ''}`; node.textContent = text; document.body.append(node); setTimeout(() => node.remove(), 3000); }
 function logout() { state.loggedIn = false; if (state.timer) clearInterval(state.timer); $('#owner-app').hidden = true; $('#login-card').hidden = false; $('#owner-password').value = ''; }

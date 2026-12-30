@@ -1,3 +1,4 @@
+import '../../scripts/load-env.js';
 import { handlePrivateTelegramUpdate, sendTelegramMedia, sendTelegramMessage } from '../../telegram/private-agent.js';
 
 export default async function handler(req, res) {

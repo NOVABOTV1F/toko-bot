@@ -35,12 +35,13 @@ test('Telegram agent supports owner chat, WIB time, raw GitHub read, and tools',
   assert.equal(sent.length,4);
 });
 
-test('DKEY commands never fall through to general AI', async () => {
-  const sent=[];
-  const env={OWNER_CHAT_ID:'11',AI_GEMINI_KEY_1:'dummy-general-key'};
-  const result=await handleTelegramUpdate(makeUpdate('/aim hello'),{env,sendMessage:(...args)=>sent.push(args)});
-  assert.match(result.answer,/DKEY|chatbot belum dikonfigurasi/i);
-  assert.doesNotMatch(result.answer,/Gemini|OpenRouter|Groq/i);
+test('Telegram private agent exposes only the three configured AI providers', async () => {
+  const sent=[];let calls=0;
+  const env={OWNER_CHAT_ID:'11',AI_GEMINI_KEY_1:'dummy-general-key',DKEY_API_KEY:'must-not-be-used'};
+  const result=await handleTelegramUpdate(makeUpdate('/aim hello'),{env,fetchImpl:async()=>{calls++;return new Response('{}');},sendMessage:(...args)=>sent.push(args)});
+  assert.match(result.answer,/tidak dipakai di agent Telegram/i);
+  assert.equal(calls,0);
+  assert.doesNotMatch(result.answer,/must-not-be-used/);
 });
 
 test('Telegram owner can use AI provider slots without revealing keys', async () => {
@@ -49,7 +50,24 @@ test('Telegram owner can use AI provider slots without revealing keys', async ()
   const result=await handleTelegramUpdate(makeUpdate('/keys'),{env,sendMessage:(...args)=>sent.push(args)});
   assert.match(result.answer,/Gemini/);
   assert.match(result.answer,/terpasang/);
+  assert.match(result.answer,/v1-1/);
+  assert.match(result.answer,/AI_GEMINI_KEY_1/);
   assert.doesNotMatch(result.answer,/private-secret-key-value/);
+});
+
+
+test('owner key-slot helper reveals only the environment variable name and never accepts chat secrets', async () => {
+  const env={OWNER_CHAT_ID:'11',AI_GEMINI_KEY_2:''};
+  const lookup=await handleTelegramUpdate(makeUpdate('/addkey-v1-2'),{env,sendMessage:()=>{}});
+  assert.match(lookup.answer,/v1-2/); assert.match(lookup.answer,/AI_GEMINI_KEY_2/); assert.match(lookup.answer,/masih kosong/);
+  const refused=await handleTelegramUpdate(makeUpdate('/addkey-v1-2 actual-secret-value-long'),{env,sendMessage:()=>{}});
+  assert.match(refused.answer,/tidak boleh dikirim/); assert.doesNotMatch(refused.answer,/actual-secret-value-long/);
+});
+
+test('owner agent ignores every group chat, even the owner, to remain private-only', async () => {
+  let networkCalls=0; const fetchImpl=async()=>{networkCalls++;return new Response('{}');};
+  const result=await handleTelegramUpdate(makeUpdate('/keys',{chatId:-1001,type:'supergroup',userId:11}),{env:{OWNER_CHAT_ID:'11',TELEGRAM_OWNER_BOT_TOKEN:'test'},fetchImpl,sendMessage:()=>{}});
+  assert.equal(result.ignored,true); assert.equal(networkCalls,0);
 });
 
 test('Telegram group operations are restricted to owner sender', async () => {
@@ -76,7 +94,7 @@ test('Telegram menu and games are available through slash commands', async () =>
 test('Telegram search adapter returns sources and records actual research timing', async () => {
   const old=globalThis.fetch,rows=Array.from({length:3},(_,i)=>({videoRenderer:{videoId:`id${i}`,title:{runs:[{text:`Song ${i}`}]},ownerText:{runs:[{text:`Artist ${i}`}]}}}));
   globalThis.fetch=async()=>new Response(`<script>var ytInitialData = ${JSON.stringify({items:rows})};</script>`,{status:200});
-  try { const sent=[];const result=await handleTelegramUpdate(makeUpdate('/ytscan song'),{env:{OWNER_CHAT_ID:'11',RESEARCH_CHANNEL_ID:'-100123'},sendMessage:(...args)=>sent.push(args)}); assert.ok(sent.some(([id])=>String(id)==='-100123'));assert.match(result.answer,/RISET/);assert.match(result.answer,/Mulai:/);assert.match(result.answer,/Selesai:/);assert.match(result.answer,/Total nyata:/);assert.match(result.answer,/Song 0/);assert.match(result.answer,/Artist 2/);const saved=await getTelegramResearch('11');assert.match(saved.details,/youtube.com/);assert.ok(saved.completedAt); }
+  try { const sent=[];const result=await handleTelegramUpdate(makeUpdate('/ytscan song'),{env:{OWNER_CHAT_ID:'11'},sendMessage:(...args)=>sent.push(args)}); assert.ok(sent.every(([id])=>String(id)==='11'));assert.equal(sent.some(([id])=>String(id)==='-100123'),false);assert.match(result.answer,/RISET/);assert.match(result.answer,/Mulai:/);assert.match(result.answer,/Selesai:/);assert.match(result.answer,/Total nyata:/);assert.match(result.answer,/Song 0/);assert.match(result.answer,/Artist 2/);const saved=await getTelegramResearch('11');assert.match(saved.details,/youtube.com/);assert.ok(saved.completedAt); }
   finally {globalThis.fetch=old;}
 });
 
@@ -88,9 +106,9 @@ test('owner private memory is text-only, compact, and deletable', async () => {
   finally {globalThis.fetch=oldFetch;for(const k of names){if(saved[k]===undefined)delete process.env[k];else process.env[k]=saved[k];}}
 });
 
-test('Telegram group moderation and text research state persist with private file permissions', async () => {
-  const calls=[];const fetchImpl=async(url)=>{calls.push(String(url));let result={};if(String(url).includes('/getMe'))result={id:999};else if(String(url).includes('/getChatMember'))result={status:'administrator'};else if(String(url).includes('/getChat'))result={id:-1001,type:'supergroup',title:'Test'};return new Response(JSON.stringify({ok:true,result}),{status:200,headers:{'content-type':'application/json'}});};
-  const update={message:{text:'/nolink on',chat:{id:-1001,type:'supergroup'},from:{id:11},message_id:8}};const result=await handleTelegramUpdate(update,{env:{OWNER_CHAT_ID:'11',TELEGRAM_BOT_TOKEN:'test'},fetchImpl,sendMessage:()=>{}});assert.match(result.answer,/nolink diaktifkan/);assert.ok(calls.some(x=>x.includes('/getChatMember')));
+test('Telegram owner-agent stays private-only and private state uses restrictive permissions', async () => {
+  const calls=[];const fetchImpl=async(url)=>{calls.push(String(url));return new Response('{}');};
+  const update={message:{text:'/nolink on',chat:{id:-1001,type:'supergroup'},from:{id:11},message_id:8}};const result=await handleTelegramUpdate(update,{env:{OWNER_CHAT_ID:'11',TELEGRAM_OWNER_BOT_TOKEN:'test'},fetchImpl,sendMessage:()=>{}});assert.equal(result.ignored,true);assert.equal(calls.length,0);
   await setTelegramMemory('11',[{role:'user',content:'teks saja'}]);await saveTelegramResearch('11',{query:'kuota',startedAt:new Date().toISOString(),completedAt:new Date().toISOString(),elapsedMs:12,details:'Sumber https://example.com'});
-  const saved=await fs.readFile(process.env.TELEGRAM_STATE_PATH,'utf8');assert.match(saved,/"nolink":true/);assert.match(saved,/teks saja/);assert.ok(saved.includes('Sumber https://example.com'));const st=await fs.stat(process.env.TELEGRAM_STATE_PATH);assert.equal(st.mode&0o077,0);
+  const saved=await fs.readFile(process.env.TELEGRAM_STATE_PATH,'utf8');assert.doesNotMatch(saved,/"nolink":true/);assert.match(saved,/teks saja/);assert.ok(saved.includes('Sumber https://example.com'));const st=await fs.stat(process.env.TELEGRAM_STATE_PATH);assert.equal(st.mode&0o077,0);
 });

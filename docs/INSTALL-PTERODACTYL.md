@@ -1,59 +1,75 @@
-# Pasang Nila Store + WhatsApp + Telegram di Pterodactyl
+# Instal Toko Digital Lina di Pterodactyl / Tokopetro Universal
 
-Semua source ada di satu repo. Gunakan Node.js 22+, storage persisten, dan jangan jalankan dua salinan dengan sesi WhatsApp yang sama.
+Panduan ini untuk source ZIP yang file `package.json`-nya langsung ada di root setelah diekstrak. Butuh egg Universal yang menyediakan **Node.js 22+** dan npm. Installer tidak mengubah egg, tidak mengisi token, dan tidak memasang/mengirim bot secara otomatis.
 
-## 1. Unggah source
+## 1. Upload source lengkap
 
-1. Dari repo GitHub `NOVABOTV1F/toko-bot`, unduh source melalui **Code → Download ZIP** (atau clone repo dari panel bila tersedia).
-2. ZIP GitHub membungkus file di folder `toko-bot-main/`. Upload isi folder itu ke root server, atau jika dibiarkan sebagai subfolder, awali perintah install/start dengan `cd toko-bot-main &&`. Pastikan `package.json`, `package-lock.json`, `server.js`, folder `bot/`, dan folder `telegram/` berada di working directory yang dipakai startup.
-3. Pilih egg/image Node.js 22+. Untuk downloader lokal, image harus menyediakan Python 3, `yt-dlp`, dan `ffmpeg` juga. Tanpa itu, fungsi media lokal akan menolak proses dengan pesan dependency belum tersedia.
+1. Unduh `Toko-Digital-Lina-source-latest.zip`, unggah ke tab **Files** server, lalu extract di `/home/container` (folder kerja utama).
+2. Pastikan file `package.json`, `package-lock.json`, `linadigital.env`, `setup.sh`, dan `install-tools.sh` terlihat langsung di `/home/container`, bukan tersembunyi di dalam subfolder ZIP.
+3. Jangan tekan **Reinstall** bila file source sudah ada. Jangan hapus folder `data/`, karena menyimpan data aplikasi.
 
-## 2. Startup dan dependency
+## 2. Pasang dependencies project
 
-Atur working directory ke folder root repo dan startup command `npm start`. Di console server jalankan sekali:
+Di tab Console, jalankan sekali:
 
 ```sh
-node -v
-npm ci --omit=dev --no-audit --no-fund
+bash setup.sh
+```
+
+Ini memasang dependency lewat `npm ci`, lalu menjalankan tes lokal. Jika panel tidak menerima shell script, jalankan perintah penggantinya:
+
+```sh
+npm ci --no-audit --no-fund
 npm test
 ```
 
-Pastikan Node menampilkan versi 22 atau lebih baru dan tes lulus. Lalu Start server. Jangan menghapus folder `data/`: di situ sesi WhatsApp, state Telegram, data website, dan file kerja disimpan.
+Di tab **Startup**, set command tepat:
 
-## 3. Environment variables privat
+```sh
+npm start
+```
 
-Gunakan nama yang ada di [`.env.example`](../.env.example), masukkan nilainya di Startup / Environment Variables pada panel. Jangan unggah `.env`, jangan commit rahasia, dan jangan kirim token atau API key lewat chat.
+Pastikan working directory tetap folder root. Root `package.json` sudah mengatur startup; website selalu dimulai, bot hanya dimulai jika environment bot terkait diisi. Untuk menjalankan manual dari Console gunakan `bash start.sh`.
 
-Untuk memulai, isi:
+## 3. Tool media opsional (yt-dlp / ffmpeg)
 
-- `PORT`: port allocation dari panel.
-- `NODE_ENV=production`.
-- `OWNER_PASSWORD`: password unik yang kuat untuk halaman owner website.
-- `OWNER_NUMBER` dan `PAIRING_NUMBER`: nomor WhatsApp owner, digit internasional tanpa `+`.
-- `BOT_NAME=Nila Store` dan `BOT_PREFIX=.`.
-- `TELEGRAM_MODE=polling`, `TELEGRAM_BOT_TOKEN`, `OWNER_CHAT_ID`: token Telegram dan angka chat ID pribadi owner.
-- Opsional AI: `AI_GEMINI_BASE_URL_1`–`_3` dan `AI_GEMINI_KEY_1`–`_3`. Gemini, Groq, dan OpenRouter masing-masing punya tiga base URL dan tiga key slot, dengan base URL resmi sebagai default. Isi key hanya pada slot yang dipakai.
-- Opsional downloader eksternal: `NAZE_API_KEY`. Kosongkan bila tidak ada.
+Cek tool yang disediakan egg:
 
-`npm start` menjalankan website, WhatsApp, dan bila Telegram variables tersedia, Telegram polling. Polling tidak memerlukan domain. Website pelanggan perlu domain + HTTPS/reverse proxy; `PORT` harus cocok dengan allocation panel.
+```sh
+bash install-tools.sh --check
+```
 
-## 4. Hubungkan WhatsApp dan tes Telegram
+Jika Python 3 dan pip tersedia, instal `yt-dlp` ringan ke folder lokal source dengan:
 
-1. Buka `http(s)://domain/owner`, login dengan `OWNER_PASSWORD`, lalu tekan **Tampilkan kode pairing** dan tautkan akun WhatsApp owner di aplikasi resminya. Jangan unggah atau bagikan kode pairing/sesi.
-2. Kirim `.ping`, `.menu`, lalu `.ai tes` dari chat pribadi yang diizinkan. Untuk Telegram, chat bot dari akun owner; akses selain `OWNER_CHAT_ID` ditolak.
-3. Jika fitur AI belum aktif, setidaknya satu key provider yang valid harus ada. Key tidak pernah terlihat penuh di menu.
+```sh
+bash install-tools.sh --install
+```
 
-## 5. Mengganti key nanti
+Tool lokal otomatis ditemukan saat aplikasi start. Skrip tidak butuh root untuk bagian `yt-dlp`, tetapi tetap perlu koneksi internet saat instalasi. **ffmpeg harus sudah tersedia dari egg/server** untuk MP3 dan penggabungan audio-video. Pterodactyl Universal sering tidak memberi akses root, jadi skrip tidak akan mengubah sistem diam-diam. Bila kamu memang punya server Debian/Ubuntu dengan akses root dan ruang disk cukup, `bash install-tools.sh --system` memasang ffmpeg/Python lewat apt lalu yt-dlp. Pada egg tanpa root, minta host menambahkan ffmpeg atau pilih image Node yang menyediakannya.
 
-Edit nilai `AI_GEMINI_KEY_1` (atau slot lain) di Startup / Environment Variables panel, simpan, lalu restart server. Key baru menggantikan nilai slot tersebut. Pilih slot aktif tanpa mengubah secret: WhatsApp `.usekey-1-2`, Telegram `/usekey-1-2` (`1=Gemini`, `2=Groq`, `3=OpenRouter`; angka terakhir slot 1–3). `.list key` atau `/keys` hanya menampilkan status/key tersamarkan. Jangan tempelkan nilai key di chat, GitHub Issues, README, atau screenshot. Untuk perubahan source, commit ke GitHub lalu unggah source baru; jangan mengganti folder `data/`.
+Skrip ini hanya memasang alat umum, bukan kredensial, tidak mengaktifkan fitur downloader, dan tidak melewati batas media. Server 1 GB RAM / 3 GB disk sebaiknya tetap di mode uji ringan dan jangan mengunduh video panjang/banyak sekaligus.
 
-## 6. Downloader
+## 4. Isi konfigurasi paling akhir
 
-- WhatsApp: `.play <YouTube/TikTok/X URL>` (video dan MP3; lirik hanya jika LRC tersinkron tersedia), `.mp3 <URL>` (audio), `.tt <URL>` (video + audio).
-- Telegram owner: `/play <URL>`, `/mp3 <URL>`, `/tt <URL>`.
-- NaZe (`NAZE_API_KEY`) dicoba sebagai layanan luar bila dikonfigurasi, pengunduh lokal memakai `yt-dlp`; MP3 dan penggabungan video perlu `ffmpeg`. Batas file lokal 80 MB dan timeout dua menit. Pada trial 2 GB RAM / disk 3 GB, mulai dari pesan, menu, dan AI; kalau benar-benar mau menguji downloader, gunakan satu tautan pendek/file kecil, jangan jalankan beberapa konversi bersamaan. Provider dan situs sumber bisa mengubah aturan/API; kelolosan tes lokal tidak menjamin unduhan eksternal selalu tersedia.
-- Termux: skrip instalasi tool tersedia di [`scripts/install-termux-media.sh`](../scripts/install-termux-media.sh). Pterodactyl tidak selalu memberi akses `apt`; gunakan egg/image yang sudah menyediakan tool atau biarkan unduhan lokal nonaktif.
+File config runtime ada di root: `linadigital.env`. File itu kosong/aman di ZIP dan sudah diabaikan Git. Buka via **Files → linadigital.env** setelah source siap. Jangan kirim token, password, API key, nomor rekening, atau kode pairing ke chat. Bila lebih suka panel Environment/Startup, nilainya juga bisa diisi di sana; nilai panel mengalahkan file.
 
-## Catatan hosting
+Minimal untuk menyalakan website dan agent Telegram privat:
 
-GitHub menyimpan dan membagikan source; bukan runtime hosting. Data harus persisten dan akses file `data/` dibatasi. Peringatan risiko hosting dan sizing lebih lengkap ada di [`SERVER-SPECS.md`](SERVER-SPECS.md). Baileys menggunakan protokol WhatsApp Web tidak resmi, sehingga sesi dapat perlu dipasangkan ulang. Jangan anggap layanan, pembayaran, AI, chat website, atau download publik aktif sebelum domain, env, storage, dan koneksi eksternal diuji pada server nyata.
+- `PORT`: port allocation panel.
+- `NODE_ENV=production` dan `COOKIE_SECURE=true` hanya bila HTTPS/reverse proxy aktif.
+- `OWNER_PASSWORD`: password unik, minimal 12 karakter.
+- `TELEGRAM_OWNER_BOT_TOKEN`: token bot owner privat.
+- Isi `OWNER_CHAT_ID` secara privat di `linadigital.env` dan set `TELEGRAM_MODE=polling`.
+- AI opsional: isi satu dari `AI_GEMINI_KEY_1`, `AI_GROQ_KEY_1`, atau `AI_OPENROUTER_KEY_1`.
+
+Untuk bot pelanggan `@NILADIGITAL_bot`, isi token **terpisah** ke `TELEGRAM_STORE_BOT_TOKEN`. Pembelian berbayar tetap tertutup sampai harga, stok, dan nomor DANA/GoPay tujuan benar-benar kamu siapkan. DANA/GoPay diverifikasi manual, bukan auto-payment. Nomor bantuan dikonfigurasi privat melalui `SUPPORT_PHONE`. Jangan gunakan nomor tersebut sebagai tujuan pembayaran.
+
+WhatsApp mati secara default. Aktifkan hanya setelah konfigurasi owner dan izin penggunaan siap dengan `WHATSAPP_ENABLED=1`. Baileys memakai protokol WhatsApp Web tidak resmi, tidak dijamin stabil dan nomor dapat terkena pembatasan platform. File sesi tetap privat di `data/auth/`, jangan bagikan atau unggah ke GitHub.
+
+## 5. Start dan cek
+
+Start server dari panel. `npm start` menjalankan website dan proses Telegram/WhatsApp yang diaktifkan melalui config. Polling Telegram tidak butuh domain; website publik perlu domain + HTTPS. Cek Console untuk pesan startup, lalu tes hanya DM bot owner dengan `/ping` atau `/menu`. Jangan kirim pesan tes ke grup/pelanggan. Tidak ada token nyata, nomor WhatsApp, pembayaran, key AI, atau layanan luar yang diuji oleh ZIP ini.
+
+## 6. Data dan batas
+
+Pertahankan `data/` pada volume persisten dan satu proses aplikasi saja. Backup folder ini secara privat. Installer dan source ZIP tidak membuktikan layanan telah dideploy; bot live baru berjalan setelah token dikonfigurasi sendiri dan koneksi dites pada server. Rincian fitur dan batas ada di `README.md` dan `docs/SERVER-SPECS.md`.

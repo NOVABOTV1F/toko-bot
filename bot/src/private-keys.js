@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { resolveEnvFile } from '../../scripts/env-path.js';
 
 const SPECS = {
   naze: { env: 'NAZE_API_KEY', prefix: 'nz_live_', label: 'NaZe' },
@@ -94,7 +95,7 @@ async function writeEnvValue(name, value, envPath) {
   }
 }
 
-export async function storePrivateKey(provider, value, envPath = path.resolve(process.cwd(), '.env')) {
+export async function storePrivateKey(provider, value, envPath = resolveEnvFile()) {
   const spec = keySpec(provider);
   const error = validatePrivateKey(provider, value);
   if (error) throw new Error(error);
@@ -103,7 +104,7 @@ export async function storePrivateKey(provider, value, envPath = path.resolve(pr
   process.env[spec.env] = key;
   return { env: spec.env, label: spec.label };
 }
-export async function storeAIKey(provider, slot, value, envPath = path.resolve(process.cwd(), '.env')) {
+export async function storeAIKey(provider, slot, value, envPath = resolveEnvFile()) {
   const spec = aiKeySpec(provider, slot);
   const error = validateAIKey(provider, slot, value);
   if (error || !spec) throw new Error(error || 'Provider atau slot tidak valid.');
@@ -116,7 +117,7 @@ export async function storeAIKey(provider, slot, value, envPath = path.resolve(p
   }
   return { env: spec.env, provider: spec.label, slot: spec.slot };
 }
-export async function setActiveAIKey(provider, slot, envPath = path.resolve(process.cwd(), '.env')) {
+export async function setActiveAIKey(provider, slot, envPath = resolveEnvFile()) {
   const spec = aiKeySpec(provider, slot);
   if (!spec) throw new Error(`Provider atau slot tidak valid. Gunakan provider v1–v3 (atau 1–3) dan slot 1–${MAX_AI_KEY_SLOTS}.`);
   if (!process.env[spec.env]) throw new Error(`Key untuk provider ${spec.label}, slot ${spec.slot} belum tersedia.`);
@@ -125,7 +126,7 @@ export async function setActiveAIKey(provider, slot, envPath = path.resolve(proc
   return { provider: spec.label, slot: spec.slot };
 }
 
-export async function setDefaultAIProvider(provider, envPath = path.resolve(process.cwd(), '.env')) {
+export async function setDefaultAIProvider(provider, envPath = resolveEnvFile()) {
   const value = String(provider ?? '').toLowerCase();
   const spec = value === 'auto' ? null : aiProviderSpec(value);
   if (value !== 'auto' && !spec) throw new Error('Provider tidak valid. Pilih auto, v1 (Gemini), v2 (Groq), v3 (OpenRouter), atau nomor 1–3.');

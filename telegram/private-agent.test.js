@@ -53,3 +53,20 @@ test('private owner menu does not expose customer or group controls', async () =
   assert.match(result.answer, /v1 Gemini, v2 Groq, v3 OpenRouter/i);
   assert.doesNotMatch(result.answer, /\/aim|\/aic|\/nolink|\/open\b/);
 });
+
+test('owner store approval and activation notify only through customer bot without token instructions in chat', async (t) => {
+  const fs = await import('node:fs/promises'); const os = await import('node:os'); const path = await import('node:path');
+  const { claimStoreOrderPayment, createStoreOrder, touchStoreUser } = await import('./store-state.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'nila-owner-store-')); t.after(() => fs.rm(dir,{recursive:true,force:true}));
+  const env={OWNER_CHAT_ID:'11',TELEGRAM_STORE_BOT_TOKEN:'customer-bot-token',TELEGRAM_STORE_DATA_PATH:path.join(dir,'store.json'),STORE_PRICING_ENABLED:'1',STORE_DURATION_PRICES_JSON:'{"telegram":{"standard":{"25":8129}}}',STORE_STOCK_JSON:'{"telegram":{"standard":1}}',STORE_DANA_PHONE:'081234567890'};
+  await touchStoreUser({id:'22',first_name:'Buyer'},{env,updateId:'start-22',isStart:true});
+  const {order}=await createStoreOrder({userId:'22',plan:'telegram',tier:'standard',days:25,paymentMethod:'DANA',updateId:'test-order',env});
+  await claimStoreOrderPayment(order.id,'22','claim-order',{env});
+  const customerMessages=[];const replies=[];
+  const fetchImpl=async(url,init)=>{customerMessages.push({url:String(url),body:JSON.parse(init.body)});return{ok:true,json:async()=>({ok:true})};};
+  const ownerMessage={message_id:5,chat:{id:11,type:'private'},from:{id:11},text:`/store-approve-order ${order.id}`};
+  const approved=await handlePrivateTelegramUpdate({message:ownerMessage},{env,fetchImpl,sendMessage:async(id,text)=>replies.push({id,text})});
+  assert.match(approved.answer,/disetujui_manual/);assert.equal(customerMessages.length,1);assert.equal(customerMessages[0].body.chat_id,'22');assert.match(customerMessages[0].body.text,/ditinjau manual/);
+  const activated=await handlePrivateTelegramUpdate({message:{...ownerMessage,message_id:6,text:`/store-activate-order ${order.id}`}},{env,fetchImpl,sendMessage:async(id,text)=>replies.push({id,text})});
+  assert.match(activated.answer,/aktif_manual/);assert.equal(customerMessages.length,2);assert.match(customerMessages[1].body.text,/@BotFather/);assert.match(customerMessages[1].body.text,/jangan kirim ke chat/);assert.doesNotMatch(customerMessages[1].body.text,/TELEGRAM_STORE_BOT_TOKEN/);
+});

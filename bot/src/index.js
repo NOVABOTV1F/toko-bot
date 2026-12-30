@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import '../../scripts/load-env.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import makeWASocket, { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
@@ -10,6 +10,11 @@ const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const dataDir = path.resolve('data');
 const pairingFile = path.join(dataDir, 'pairing-code.json');
 let stopping = false;
+const whatsappEnabled = /^(1|true|yes|on)$/i.test(String(process.env.WHATSAPP_ENABLED || ''));
+if (!whatsappEnabled) {
+  logger.info('WhatsApp bot tidak dijalankan. Set WHATSAPP_ENABLED=1 hanya bila sengaja menautkan akun WhatsApp.');
+  process.exit(0);
+}
 
 async function saveOwnerPairingCode(code) {
   const expiresAt = Date.now() + 60_000;

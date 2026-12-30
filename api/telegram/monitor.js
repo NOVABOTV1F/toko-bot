@@ -1,3 +1,4 @@
+import '../../scripts/load-env.js';
 import { safePublicHttps, sendTelegramMessage } from '../../telegram/agent.js';
 
 export default async function handler(req, res) {
