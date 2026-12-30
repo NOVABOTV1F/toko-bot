@@ -7,9 +7,9 @@ const SPECS = {
   dkey: { env: 'DKEY_API_KEY', prefixes: ['dkeysk-bansos-', 'sk-bansos-'], label: 'DKEY legacy' },
 };
 const AI_PROVIDERS = [
-  { number: 1, id: 'gemini', label: 'Gemini', envPrefix: 'AI_GEMINI_KEY_', activeEnv: 'AI_GEMINI_ACTIVE_SLOT' },
-  { number: 2, id: 'groq', label: 'Groq', envPrefix: 'AI_GROQ_KEY_', activeEnv: 'AI_GROQ_ACTIVE_SLOT' },
-  { number: 3, id: 'openrouter', label: 'OpenRouter', envPrefix: 'AI_OPENROUTER_KEY_', activeEnv: 'AI_OPENROUTER_ACTIVE_SLOT' },
+  { number: 1, code: 'v1', id: 'gemini', label: 'Gemini', envPrefix: 'AI_GEMINI_KEY_', activeEnv: 'AI_GEMINI_ACTIVE_SLOT' },
+  { number: 2, code: 'v2', id: 'groq', label: 'Groq', envPrefix: 'AI_GROQ_KEY_', activeEnv: 'AI_GROQ_ACTIVE_SLOT' },
+  { number: 3, code: 'v3', id: 'openrouter', label: 'OpenRouter', envPrefix: 'AI_OPENROUTER_KEY_', activeEnv: 'AI_OPENROUTER_ACTIVE_SLOT' },
 ];
 export const MAX_AI_KEY_SLOTS = 3;
 const locks = new Map();
@@ -17,13 +17,13 @@ const locks = new Map();
 export function keySpec(provider) { return SPECS[String(provider || '').toLowerCase()] || null; }
 export function aiProviderSpec(provider) {
   const value = String(provider ?? '').toLowerCase();
-  return AI_PROVIDERS.find(item => String(item.number) === value || item.id === value) || null;
+  return AI_PROVIDERS.find(item => String(item.number) === value || item.code === value || item.id === value) || null;
 }
 export function aiKeySpec(provider, slot) {
   const spec = aiProviderSpec(provider);
   const n = Number(slot);
   if (!spec || !Number.isInteger(n) || n < 1 || n > MAX_AI_KEY_SLOTS) return null;
-  return { ...spec, slot: n, env: `${spec.envPrefix}${n}` };
+  return { ...spec, slot: n, slotId: `${spec.code}-${n}`, env: `${spec.envPrefix}${n}` };
 }
 export function validatePrivateKey(provider, value) {
   const spec = keySpec(provider);
@@ -36,7 +36,7 @@ export function validatePrivateKey(provider, value) {
 }
 export function validateAIKey(provider, slot, value) {
   const spec = aiKeySpec(provider, slot);
-  if (!spec) return `Provider atau slot tidak valid. Gunakan provider 1–3 dan slot 1–${MAX_AI_KEY_SLOTS}.`;
+  if (!spec) return `Provider atau slot tidak valid. Gunakan provider v1–v3 (atau 1–3) dan slot 1–${MAX_AI_KEY_SLOTS}.`;
   const key = String(value || '').trim();
   if (key.length < 16 || key.length > 512 || /\s/.test(key) || /[\u0000-\u001f\u007f]/.test(key)) return 'Format key tidak valid.';
   return null;
@@ -118,7 +118,7 @@ export async function storeAIKey(provider, slot, value, envPath = path.resolve(p
 }
 export async function setActiveAIKey(provider, slot, envPath = path.resolve(process.cwd(), '.env')) {
   const spec = aiKeySpec(provider, slot);
-  if (!spec) throw new Error(`Provider atau slot tidak valid. Gunakan provider 1–3 dan slot 1–${MAX_AI_KEY_SLOTS}.`);
+  if (!spec) throw new Error(`Provider atau slot tidak valid. Gunakan provider v1–v3 (atau 1–3) dan slot 1–${MAX_AI_KEY_SLOTS}.`);
   if (!process.env[spec.env]) throw new Error(`Key untuk provider ${spec.label}, slot ${spec.slot} belum tersedia.`);
   await writeEnvValue(spec.activeEnv, String(spec.slot), envPath);
   process.env[spec.activeEnv] = String(spec.slot);
@@ -128,7 +128,7 @@ export async function setActiveAIKey(provider, slot, envPath = path.resolve(proc
 export async function setDefaultAIProvider(provider, envPath = path.resolve(process.cwd(), '.env')) {
   const value = String(provider ?? '').toLowerCase();
   const spec = value === 'auto' ? null : aiProviderSpec(value);
-  if (value !== 'auto' && !spec) throw new Error('Provider tidak valid. Pilih auto atau provider 1–3.');
+  if (value !== 'auto' && !spec) throw new Error('Provider tidak valid. Pilih auto, v1 (Gemini), v2 (Groq), v3 (OpenRouter), atau nomor 1–3.');
   if (spec) {
     const activeSlot = Number(process.env[spec.activeEnv]) || 1;
     if (!process.env[`${spec.envPrefix}${activeSlot}`]) throw new Error(`Belum ada key aktif untuk ${spec.label}.`);
@@ -144,13 +144,14 @@ export function listAIKeySlots(env = process.env) {
     const activeSlot = Number(env[provider.activeEnv]) || 1;
     return {
       number: provider.number,
+      code: provider.code,
       id: provider.id,
       label: provider.label,
       activeSlot,
       slots: Array.from({ length: MAX_AI_KEY_SLOTS }, (_, index) => {
         const slot = index + 1;
         const value = env[`${provider.envPrefix}${slot}`] || '';
-        return { slot, configured: Boolean(value), active: slot === activeSlot, masked: maskKey(value) };
+        return { slot, slotId: `${provider.code}-${slot}`, env: `${provider.envPrefix}${slot}`, configured: Boolean(value), active: slot === activeSlot, masked: maskKey(value) };
       }),
     };
   });

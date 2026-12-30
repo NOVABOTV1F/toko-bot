@@ -15,6 +15,7 @@ const PROVIDERS = {
   },
 };
 const ORDER = ['gemini', 'groq', 'openrouter'];
+let lastSuccessfulAutoProvider = '';
 const LEGACY_DKEY_BASE = (process.env.DKEY_BASE_URL || 'https://dkey.my.id/v1').replace(/\/$/, '');
 
 function keySlotFor(provider) {
@@ -27,6 +28,15 @@ function keySlotFor(provider) {
 function keyFor(provider) {
   const slot = keySlotFor(provider);
   return slot ? String(process.env[PROVIDERS[provider].keyEnv(slot)] || '').trim() : '';
+}
+function keyCandidates(provider) {
+  const slot = keySlotFor(provider);
+  if (!slot) return [];
+  return [{ key: String(process.env[PROVIDERS[provider].keyEnv(slot)] || '').trim(), slot, kind: 'primary' }];
+}
+
+function isTransientNetworkError(error) {
+  return error?.name === 'AbortError' || error instanceof TypeError;
 }
 function baseFor(provider, slot) {
   const config = PROVIDERS[provider];
@@ -113,37 +123,44 @@ export async function askAI(_selection, prompt, history = []) {
   if (!prompt?.trim()) return 'Format: .ai <pertanyaan>.';
   if (prompt.length > 12000) return 'Prompt maksimal 12.000 karakter.';
   const requested = String(process.env.DEFAULT_AI_PROVIDER || 'auto').toLowerCase();
+  const configured = ORDER.filter(provider => keyFor(provider));
   const providers = requested === 'auto'
-    ? ORDER.filter(provider => keyFor(provider))
-    : (PROVIDERS[requested] && keyFor(requested) ? [requested] : ORDER.filter(provider => keyFor(provider)));
+    ? (lastSuccessfulAutoProvider && configured.includes(lastSuccessfulAutoProvider)
+      ? [...configured.slice(configured.indexOf(lastSuccessfulAutoProvider) + 1), ...configured.slice(0, configured.indexOf(lastSuccessfulAutoProvider) + 1)]
+      : configured)
+    : (PROVIDERS[requested] && keyFor(requested) ? [requested] : configured);
   if (!providers.length) return 'Layanan AI belum dikonfigurasi oleh owner.';
   const messages = messagesFor(prompt, Array.isArray(history) ? history : []);
   let hadTemporaryFailure = false;
   for (const provider of providers) {
-    const slot = keySlotFor(provider);
-    const key = keyFor(provider);
     const config = PROVIDERS[provider];
     const model = process.env[config.modelEnv] || config.modelDefault;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 45000);
-    try {
-      const result = config.kind === 'gemini'
-        ? await requestGemini(key, slot, model, messages, controller.signal)
-        : await requestOpenAI(provider, key, slot, model, messages, controller.signal);
-      if (result.response.status === 429) return 'Layanan AI sedang mencapai batas provider; tunggu sampai reset limit.';
-      if (!result.response.ok) {
-        console.error('AI request failed', result.response.status);
-        if (result.response.status >= 500 && requested === 'auto') { hadTemporaryFailure = true; continue; }
-        return 'Layanan AI belum dapat memproses permintaan ini.';
+    for (const candidate of keyCandidates(provider)) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
+      try {
+        const result = config.kind === 'gemini'
+          ? await requestGemini(candidate.key, candidate.slot, model, messages, controller.signal)
+          : await requestOpenAI(provider, candidate.key, candidate.slot, model, messages, controller.signal);
+        if (result.response.status === 429) {
+          // Quota/rate-limit responses are final for this request. Never rotate keys/providers to evade them.
+          return 'Layanan AI sedang mencapai batas provider; tunggu sampai reset limit.';
+        }
+        if (!result.response.ok) {
+          console.error('AI request failed', provider, result.response.status);
+          if (result.response.status >= 500 && result.response.status <= 599) { hadTemporaryFailure = true; continue; }
+          return 'Layanan AI belum dapat memproses permintaan ini.';
+        }
+        const answer = provider === 'gemini' ? extractGemini(result.data) : answerText(result.data);
+        if (requested === 'auto') lastSuccessfulAutoProvider = provider;
+        return answer ? answer.slice(0, 12000) : 'Layanan AI belum memberi jawaban.';
+      } catch (error) {
+        if (isTransientNetworkError(error)) { hadTemporaryFailure = true; continue; }
+        console.error('AI request configuration failed', provider, error?.message || 'invalid configuration');
+        return 'Layanan AI tidak dapat dihubungi. Coba lagi nanti.';
+      } finally {
+        clearTimeout(timer);
       }
-      const answer = provider === 'gemini' ? extractGemini(result.data) : answerText(result.data);
-      return answer ? answer.slice(0, 12000) : 'Layanan AI belum memberi jawaban.';
-    } catch (error) {
-      if (error?.name === 'AbortError' && requested !== 'auto') return 'Permintaan AI melewati batas waktu.';
-      if (requested === 'auto') { hadTemporaryFailure = true; continue; }
-      return 'Layanan AI tidak dapat dihubungi. Coba lagi nanti.';
-    } finally {
-      clearTimeout(timer);
     }
   }
   return hadTemporaryFailure ? 'Provider AI sementara tidak dapat dihubungi.' : 'Layanan AI belum dapat memproses permintaan ini.';

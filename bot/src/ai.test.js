@@ -138,3 +138,26 @@ test('automatic provider fallback skips empty providers but never bypasses 429 q
     assert.equal(calls.length, 1);
   } finally { globalThis.fetch = originalFetch; restoreEnv(saved); }
 });
+
+
+test('auto mode alternates configured providers on successful requests and 429 does not retry', async () => {
+  const saved = saveEnv(), originalFetch = globalThis.fetch; clearEnv();
+  process.env.DEFAULT_AI_PROVIDER = 'auto';
+  process.env.AI_GEMINI_KEY_1 = 'fake_gemini_key_for_tests_123456';
+  process.env.AI_GROQ_KEY_1 = 'fake_groq_key_for_tests_123456';
+  process.env.AI_OPENROUTER_KEY_1 = 'fake_openrouter_key_for_tests_123456';
+  const calls = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    if (calls.length === 4) return new Response('{}', { status: 429 });
+    if (String(url).includes('generativelanguage')) return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: 'OK' }] } }] }), { status: 200 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: 'OK' } }] }), { status: 200 });
+  };
+  try {
+    for (let i = 0; i < 3; i++) assert.equal(await askAI('', 'test'), 'OK');
+    const order = calls.slice(0, 3).map(url => url.includes('generativelanguage') ? 'gemini' : url.includes('groq.com') ? 'groq' : 'openrouter');
+    assert.equal(new Set(order).size, 3, 'all three providers are visited once before repeating');
+    assert.match(await askAI('', 'test'), /batas provider/i);
+    assert.equal(calls.length, 4, 'HTTP 429 stops that request without trying another provider');
+  } finally { globalThis.fetch = originalFetch; restoreEnv(saved); }
+});
