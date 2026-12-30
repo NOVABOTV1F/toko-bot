@@ -6,8 +6,8 @@ export const STORE_DURATIONS = Object.freeze([25, 30, 35, 40, 45, 50]);
 export const STORE_PLANS = Object.freeze({ telegram: 'Bot Telegram', whatsapp: 'Bot WhatsApp' });
 export const STORE_TIERS = Object.freeze({
   free: { label: 'Free', summary: 'Paket dasar untuk uji coba; fitur dan kapasitas dibatasi.', specs: '1 layanan dasar, kapasitas/fitur terbatas; detail final mengikuti konfigurasi owner.' },
-  standard: { label: 'Standard', summary: 'Paket standar untuk penggunaan ringan.', specs: 'Fitur dasar dan pengaturan standar; batas akhir mengikuti konfigurasi layanan.' },
-  pro: { label: 'Pro', summary: 'Paket lanjutan dengan batas pemakaian lebih tinggi.', specs: 'Fitur Pro dan batas pemakaian lebih tinggi; detail akhir mengikuti konfigurasi layanan.' },
+  standard: { label: 'Standard', summary: 'Paket standar untuk penggunaan ringan.', specs: 'Fitur dasar dan pengaturan standar; detail final mengikuti konfigurasi owner.' },
+  pro: { label: 'Pro', summary: 'Paket lanjutan dengan batas pemakaian lebih tinggi.', specs: 'Fitur Pro dan batas pemakaian lebih tinggi; detail final mengikuti konfigurasi owner.' },
   ultra: { label: 'Ultra', summary: 'Paket tertinggi yang tersedia sesuai kapasitas server.', specs: 'Batas layanan tertinggi; fitur nyata bergantung resource/server yang tersedia.' },
 });
 const DEFAULT_BASE_25 = Object.freeze({ telegram: { free: 0, standard: 8129, pro: 11129, ultra: 13129 }, whatsapp: { free: 0, standard: 9129, pro: 12129, ultra: 14129 } });
@@ -76,6 +76,7 @@ function updateUser(db, from, now) {
   return user;
 }
 function idFor(prefix = 'TDL') { return `${prefix}-${new Date().toISOString().slice(0,10).replaceAll('-','')}-${crypto.randomBytes(5).toString('hex').toUpperCase()}`; }
+function eventAlready(db, key, field) { return Boolean(key && db[field].some(item => item.sourceUpdateId === String(key))); }
 function byRef(array, ref) { return array.find(item => item.id === String(ref) || item.orderId === String(ref)); }
 function countReservedStock(db, plan, tier, now) { return db.orders.filter(order => order.plan === plan && order.tier === tier && HOLDING_ORDER.has(order.status) && (!order.expiresAt || new Date(order.expiresAt).getTime() > now)).length; }
 function idr(n) { return `Rp${new Intl.NumberFormat('id-ID').format(Number(n) || 0)}`; }
