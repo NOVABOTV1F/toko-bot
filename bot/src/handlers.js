@@ -8,7 +8,7 @@ import { downloadContentFromMessage } from '@whiskeysockets/baileys';
 import { getResourceLimits, withResourceJob } from './resource-queue.js';
 import { youtubeSearch, googleSearch, formatYouTubeResultLinks } from './public-search.js';
 import { createYouTubeContactSheet } from './youtube-contact-sheet.js';
-import { downloadNazeVideo, downloadNazeMp3 } from './naze-api.js';
+import { downloadNazeVideo, downloadNazeMp3, validSource } from './naze-api.js';
 import { generateHordeImage } from './free-image.js';
 import { downloadLocalVideo, downloadLocalMp3 } from './local-downloader.js';
 import { getTimedLyrics, getSourceMetadata, lrcFilename } from './music.js';
@@ -84,6 +84,7 @@ function formatBmkg(d){const loc=d?.lokasi||{},rows=(d?.data||[]).flatMap(x=>(x?
 
 function mediaQueueOptions(sock,jid,msg,label){return{onQueued:({position,reason,minFreeDiskBytes})=>sock.sendMessage(jid,{text:`Permintaan ${label} masuk antrean #${position}. Bot akan lanjut otomatis setelah job sebelumnya selesai.${reason==='disk'?` Sedang menunggu ruang kosong minimal ${Math.round(minFreeDiskBytes/1024/1024)} MB.`:''}`},{quoted:msg})};}
 async function deliverDownload(sock,jid,msg,arg,{includeVideo=true,withLyrics=false,mediaServices}={}){
+ try{validSource(arg);}catch(error){await sock.sendMessage(jid,{text:error?.message||'Tautan sumber tidak didukung.'},{quoted:msg});return;}
  return withResourceJob(async()=>{
   const meta=await getSourceMetadata(arg);
   if(includeVideo){

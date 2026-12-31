@@ -2,6 +2,7 @@ import { isIP } from 'node:net';
 import { askAI, selectedAIProvider } from '../bot/src/ai.js';
 import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramResearch, saveTelegramResearch, setTelegramGroup, setTelegramMemory } from './state.js';
 import { getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
+import { validSource } from '../bot/src/naze-api.js';
 
 const MAX_REPLY = 4000;
 const MAX_PAGE = 1_000_000;
@@ -190,6 +191,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   }
   if (name === 'play' || name === 'mp3' || name === 'tt') {
     if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
+    try { validSource(arg); } catch (error) { return respond(error?.message || 'Tautan sumber tidak didukung.'); }
     try {
       return await withResourceJob(async()=>{
       await sendMessage(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Hasil dikirim saat file siap; tanpa progress palsu.', { replyTo });

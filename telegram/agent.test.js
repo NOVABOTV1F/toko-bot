@@ -35,7 +35,7 @@ test('Telegram agent supports owner chat, WIB time, raw GitHub read, and tools',
   assert.equal(sent.length,4);
 });
 
-test('Telegram /play sends status and watch/post media without an undefined send binding', async () => {
+test('Telegram /play sends status and direct watch media without an undefined send binding', async () => {
   const sent = [], media = [], downloaded = [];
   const mediaServices = {
     getSourceMetadata: async url => ({ title: 'Test track', source: url }),
@@ -43,7 +43,7 @@ test('Telegram /play sends status and watch/post media without an undefined send
     downloadNazeMp3: async url => { downloaded.push(['audio', url]); return { buffer: Buffer.from('audio'), mime: 'audio/mpeg' }; },
     getTimedLyrics: async () => ({ lrc: null }),
   };
-  const urls = ['https://youtube.com/watch?v=WVRqPZaFjzw', 'https://youtube.com/post/Ugkx_example?surface=shorts'];
+  const urls = ['https://youtube.com/watch?v=WVRqPZaFjzw'];
   for (const url of urls) {
     const result = await handleTelegramUpdate(makeUpdate(`/play ${url}`), {
       env: { OWNER_CHAT_ID: '11' }, mediaServices,
@@ -52,11 +52,25 @@ test('Telegram /play sends status and watch/post media without an undefined send
     assert.equal(result.ignored, false);
     assert.match(result.answer, /Selesai, media terkirim/);
   }
-  assert.equal(sent.filter(([, text]) => String(text).includes('Status: permintaan diterima')).length, 2);
+  assert.equal(sent.filter(([, text]) => String(text).includes('Status: permintaan diterima')).length, 1);
   assert.deepEqual(downloaded.map(([, url]) => url), urls.flatMap(url => [url, url]));
-  assert.equal(media.length, 4);
-  assert.equal(media.filter(([, payload]) => payload.method === 'sendVideo').length, 2);
-  assert.equal(media.filter(([, payload]) => payload.method === 'sendAudio').length, 2);
+  assert.equal(media.length, 2);
+  assert.equal(media.filter(([, payload]) => payload.method === 'sendVideo').length, 1);
+  assert.equal(media.filter(([, payload]) => payload.method === 'sendAudio').length, 1);
+});
+
+test('Telegram /play rejects a YouTube Community Post once and does not fabricate media or lyrics', async () => {
+  const sent = [], media = []; let invoked = 0;
+  const result = await handleTelegramUpdate(makeUpdate('/play https://youtube.com/post/Ugkx_example?surface=shorts'), {
+    env: { OWNER_CHAT_ID: '11' },
+    mediaServices: { getSourceMetadata: async () => { invoked++; return { title: 'not used' }; }, downloadNazeVideo: async () => { invoked++; }, downloadNazeMp3: async () => { invoked++; }, getTimedLyrics: async () => { invoked++; } },
+    sendMessage: async (...args) => sent.push(args), sendMedia: async (...args) => media.push(args),
+  });
+  assert.match(result.answer, /Community Post bukan tautan video langsung/);
+  assert.match(result.answer, /Bagikan → Salin link/);
+  assert.equal(invoked, 0);
+  assert.equal(media.length, 0);
+  assert.equal(sent.length, 1);
 });
 
 test('Telegram downloader falls back to local yt-dlp when the online media service fails', async () => {
