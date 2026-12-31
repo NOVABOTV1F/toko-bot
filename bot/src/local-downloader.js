@@ -18,8 +18,8 @@ function isYouTube(url) {
 
 function formatAttempts(audio) {
   return audio
-    ? ['bestaudio/best', 'best']
-    : ['best[ext=mp4]/best', 'bestvideo*+bestaudio/best'];
+    ? ['bestaudio/best', 'b']
+    : ['best[ext=mp4]/best', 'bv*+ba/b', 'b'];
 }
 
 function detailFor(error) {
@@ -32,7 +32,7 @@ function detailFor(error) {
 function friendlyFailure(errors, source, audio) {
   const detail = detailFor(errors.at(-1));
   if (isYouTube(source) && /requested format is not available|no video formats found|sign in to confirm/i.test(detail)) {
-    return 'YouTube tidak memberi format media yang bisa diambil. Perbarui yt-dlp dengan `bash install-tools.sh --install`, pastikan Node.js 22+ dan ffmpeg tersedia, lalu restart dan coba lagi.';
+    return 'YouTube tidak menampilkan stream yang bisa diambil untuk tautan ini. Bisa jadi videonya privat, dihapus, dibatasi wilayah/umur, atau ekstraktornya sedang berubah. Coba tautan video langsung `/watch` atau `/shorts` yang bisa diputar publik; setelah memperbarui yt-dlp, restart bot.';
   }
   if (/ffmpeg|ffprobe/i.test(detail) || (audio && /extract audio|postprocessing/i.test(detail))) {
     return 'yt-dlp perlu ffmpeg untuk mengubah hasil menjadi MP3/MP4. Pasang ffmpeg pada egg/host, lalu coba lagi.';
