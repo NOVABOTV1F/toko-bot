@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { commandGroups, resolveCommand, registeredCommands } from './commands.js';
 import { selectedAIProvider } from './ai.js';
 import { categoryFromReply, sendMenu, sendCategory } from './menu.js';
@@ -22,11 +25,13 @@ test('obsolete .link command is removed',()=>{assert.equal(registeredCommands.in
 test('ytmusicsearch requests 20 and returns exact title/channel/video links',async()=>{const oldFetch=globalThis.fetch;let requested='';const renderers=Array.from({length:20},(_,i)=>({videoRenderer:{videoId:`v${i}`,title:{runs:[{text:`Song ${i}`}]},ownerText:{runs:[{text:`Artist ${i}`}]}}}));globalThis.fetch=async(url)=>{requested=String(url);return new Response(`<script>var ytInitialData = ${JSON.stringify({items:renderers})};</script>`,{status:200})};try{const rows=await youtubeSearch('songs',20);assert.equal(rows.length,20);assert.equal(rows[0].channel,'Artist 0');assert.match(requested,/search_query=songs/);}finally{globalThis.fetch=oldFetch;}});
 test('menu offers category buttons and does not dump a command catalogue',async()=>{const sent=[],sock={sendMessage:async(...x)=>(sent.push(x),{key:{id:'t'}})};await sendMenu(sock,'x@s.whatsapp.net');const menu=sent.find(x=>x[1].list)?.[1].list;assert.match(menu.body,/Tekan tombol/);assert.equal(menu.sections[0].rows.length,7);assert.equal(menu.sections[0].rows[0].id,'aria:category:media');assert.equal(menu.sections[0].rows.at(-1).id,'aria:all');assert.doesNotMatch(menu.body,/\.link/);assert.equal(sent.some(x=>x[1].text&&/FITUR UTAMA/.test(x[1].text)),false);});
 test('menu category buttons return curated feature lists; menuall contains only Aria features',async()=>{const sent=[],sock={sendMessage:async(...x)=>(sent.push(x),{key:{id:'t'}})};await sendCategory(sock,'x@s.whatsapp.net','aria:category:media');assert.ok(sent.some(x=>/\.play/.test(x[1].text||'')));assert.ok(sent.some(x=>/\.tt/.test(x[1].text||'')));assert.equal(sent.some(x=>/AIChara|GroupAchievements/.test(x[1].text||'')),false);sent.length=0;await sendCategory(sock,'x@s.whatsapp.net','aria:all');const output=sent.map(x=>x[1].text||'').join('\n');assert.match(output,/\.genefoto/);assert.match(output,/\.noubhpgm/);assert.doesNotMatch(output,/AIChara|GroupAchievements/);});
-test('fresh anime menu image fetch uses current random image endpoint',async()=>{const sent=[],old=globalThis.fetch;globalThis.fetch=async(url)=>{if(String(url)==='https://nekos.best/api/v2/waifu')return new Response(JSON.stringify({results:[{url:'https://nekos.best/api/v2/waifu/sample.png'}]}),{status:200,headers:{'content-type':'application/json'}});return new Response(new Uint8Array([1,2,3]),{status:200,headers:{'content-type':'image/png'}});};const sock={sendMessage:async(...x)=>(sent.push(x),{key:{id:'t'}})};try{await sendMenu(sock,'x@s.whatsapp.net','Rara');assert.ok(sent.some(x=>x[1].image));assert.ok(sent.some(x=>x[1].list));assert.equal(sent.filter(x=>x[1].text&&/FITUR UTAMA/.test(x[1].text)).length,0);}finally{globalThis.fetch=old;}});
+test('fresh anime menu image fetch uses licensed Wikimedia Commons art and shows credit',async()=>{const sent=[],old=globalThis.fetch;globalThis.fetch=async(url)=>{if(String(url).includes('commons.wikimedia.org/w/api.php?'))return new Response(JSON.stringify({query:{pages:{1:{title:'File:Anime.png',imageinfo:[{mime:'image/png',thumburl:'https://upload.wikimedia.org/wikipedia/commons/example.png',descriptionurl:'https://commons.wikimedia.org/wiki/File:Anime.png',extmetadata:{LicenseShortName:{value:'CC0'},LicenseUrl:{value:'https://creativecommons.org/publicdomain/zero/1.0/'},Artist:{value:'Aria Test Artist'}}}]}}}}),{status:200,headers:{'content-type':'application/json'}});return new Response(new Uint8Array([1,2,3]),{status:200,headers:{'content-type':'image/png'}});};const sock={sendMessage:async(...x)=>(sent.push(x),{key:{id:'t'}})};try{await sendMenu(sock,'x@s.whatsapp.net','Rara');const image=sent.find(x=>x[1].image)?.[1];assert.ok(image);assert.match(image.caption,/Aria Test Artist/);assert.match(image.caption,/CC0/);assert.ok(sent.some(x=>x[1].list));assert.equal(sent.filter(x=>x[1].text&&/FITUR UTAMA/.test(x[1].text)).length,0);}finally{globalThis.fetch=old;}});
 test('WhatsApp .aim and .aic use DKEY only, even when general provider keys exist', async () => {
-  const priorFetch = globalThis.fetch, oldDkey = process.env.DKEY_API_KEY, oldGemini = process.env.AI_GEMINI_KEY_1;
+  const customerAIPath=await fs.mkdtemp(path.join(os.tmpdir(),'lina-ai-router-test-'));
+  const priorFetch = globalThis.fetch, oldDkey = process.env.DKEY_API_KEY, oldGemini = process.env.AI_GEMINI_KEY_1, oldEnabled=process.env.CUSTOMER_AI_ENABLED, oldLimit=process.env.CUSTOMER_AI_DAILY_LIMIT;
   process.env.DKEY_API_KEY = 'fake_dkey_for_router_test';
   process.env.AI_GEMINI_KEY_1 = 'fake_gemini_for_router_test';
+  process.env.CUSTOMER_AI_ENABLED='1';process.env.CUSTOMER_AI_DAILY_LIMIT='5';
   const calls = [], sent = [];
   globalThis.fetch = async (url, options) => {
     calls.push(String(url));
@@ -35,7 +40,7 @@ test('WhatsApp .aim and .aic use DKEY only, even when general provider keys exis
   };
   const sock = { sendMessage: async (...args) => (sent.push(args), { key: { id: 'test' } }) };
   try {
-    for (const command of ['aim', 'aic']) await handleMessages(sock, [{ key: { remoteJid: '6280000000000@s.whatsapp.net' }, message: { conversation: `.${command} halo` } }]);
+    for (const command of ['aim', 'aic']) await handleMessages(sock, [{ key: { remoteJid: '6280000000000@s.whatsapp.net' }, message: { conversation: `.${command} halo` } }],{customerAIPath});
     assert.equal(calls.length, 2);
     assert.ok(calls.every(url => url.includes('dkey.my.id/v1/chat/completions')));
     assert.ok(sent.every(args => args[1].text === 'Jawaban DKEY'));
@@ -43,5 +48,8 @@ test('WhatsApp .aim and .aic use DKEY only, even when general provider keys exis
     globalThis.fetch = priorFetch;
     if (oldDkey === undefined) delete process.env.DKEY_API_KEY; else process.env.DKEY_API_KEY = oldDkey;
     if (oldGemini === undefined) delete process.env.AI_GEMINI_KEY_1; else process.env.AI_GEMINI_KEY_1 = oldGemini;
+    if(oldEnabled===undefined)delete process.env.CUSTOMER_AI_ENABLED;else process.env.CUSTOMER_AI_ENABLED=oldEnabled;
+    if(oldLimit===undefined)delete process.env.CUSTOMER_AI_DAILY_LIMIT;else process.env.CUSTOMER_AI_DAILY_LIMIT=oldLimit;
+    await fs.rm(customerAIPath,{recursive:true,force:true});
   }
 });
