@@ -12,7 +12,7 @@ test('logs safe cause code for Telegram API transport errors without exposing bo
   }, { error: line => logs.push(line) });
   await assert.rejects(wrapped(`https://api.telegram.org/bot${token}/getUpdates`), /fetch failed/);
   assert.deepEqual(logs, ['[telegram-network] API fetch failed: ECONNRESET (CONNECT)']);
-  assert.doesNotMatch(logs.join(' '), /secret-token|123456:|api\\.telegram\\.org/);
+  assert.doesNotMatch(logs.join(' '), /secret-token|123456:|api[.]telegram[.]org/);
 });
 
 test('does not log ordinary or non-Telegram fetch failures', async () => {
