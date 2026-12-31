@@ -137,3 +137,30 @@ test('owner code-agent commands are private-owner scoped and expose safe workflo
   assert.match(help.answer, /backup otomatis/);
   assert.match(help.answer, /Tidak ada shell bebas/);
 });
+
+
+test('owner can inspect and change stock via a private command, but non-owner cannot', async t => {
+  const fs = await import('node:fs/promises'); const os = await import('node:os'); const path = await import('node:path');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lina-owner-stock-')); t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const env = { OWNER_CHAT_ID: '11', TELEGRAM_STORE_SETTINGS_PATH: path.join(root, 'settings.json'), TELEGRAM_STORE_DATA_PATH: path.join(root, 'store.json'), STORE_STOCK_JSON: '{\"telegram\":{\"free\":2}}' };
+  const listing = await handlePrivateTelegramUpdate(update('/store-stock'), { env });
+  assert.match(listing.answer, /telegram\/free.*2 tersedia dari 2/);
+  const changed = await handlePrivateTelegramUpdate(update('/store-stock set telegram free 4'), { env });
+  assert.match(changed.answer, /diubah dari 2 menjadi 4/);
+  assert.match(changed.answer, /tidak dibatalkan/);
+  const denied = await handlePrivateTelegramUpdate(update('/store-stock set telegram free 0', { chatId: 12 }), { env });
+  assert.equal(denied.ignored, true);
+  assert.equal(JSON.parse(await fs.readFile(env.TELEGRAM_STORE_SETTINGS_PATH, 'utf8')).stock.telegram.free, 4);
+});
+
+test('WhatsApp pairing replies never claim to monitor or deliver codes and never pass the request to AI', async () => {
+  let core = 0;
+  const env = { OWNER_CHAT_ID: '11' };
+  const direct = await handlePrivateTelegramUpdate(update('/wa-pairing'), { env });
+  assert.match(direct.answer, /tidak dibuat atau dipantau lewat chat/i);
+  assert.match(direct.answer, /dashboard web HTTPS/i);
+  assert.doesNotMatch(direct.answer, /\b\d{6,}\b/);
+  const freeText = await handlePrivateTelegramUpdate(update('Tolong pantau pairing WhatsApp lalu kirim code-nya'), { env, coreHandler: () => { core++; } });
+  assert.match(freeText.answer, /tidak bisa memantau sesi WA/i);
+  assert.equal(core, 0);
+});

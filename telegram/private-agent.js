@@ -1,6 +1,6 @@
 import { aiKeySpec, listAIKeySlots } from '../bot/src/private-keys.js';
 import { handleTelegramUpdate, sendTelegramMedia, sendTelegramMessage } from './agent.js';
-import { adminStoreLists, moneyIDR, reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, storeOrderInfo } from './store-state.js';
+import { adminStoreLists, getAvailableStoreStock, moneyIDR, reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, setStoreStock, storeOrderInfo, STORE_PLANS, STORE_TIERS } from './store-state.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +33,26 @@ function setupGuide(order) {
 async function storeAdminCommand(command, message, { env, sendMessage, fetchImpl }) {
   const { name, args } = command; const ownerId=String(env.OWNER_CHAT_ID||'');
   if(name==='store-proof'){if(!args)return reply(message.chat.id,'Format: /store-proof <OrderID/DepositID>',message,sendMessage);const item=await storeOrderInfo(args.split(/\s+/)[0],{env});if(!item?.proof)return reply(message.chat.id,'Bukti belum diunggah atau tidak tersedia untuk ID itu.',message,sendMessage);if(!env.TELEGRAM_STORE_BOT_TOKEN)return reply(message.chat.id,'TELEGRAM_STORE_BOT_TOKEN belum diatur; bukti tidak dapat diteruskan.',message,sendMessage);try{const response=await fetchImpl(`https://api.telegram.org/bot${env.TELEGRAM_STORE_BOT_TOKEN}/copyMessage`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({chat_id:ownerId,from_chat_id:item.proof.chatId,message_id:item.proof.messageId}),signal:AbortSignal.timeout(12000)});const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.description||'Gagal meneruskan.');return reply(message.chat.id,`Bukti untuk ${item.id} diteruskan. Verifikasi manual sebelum approve.`,message,sendMessage);}catch{return reply(message.chat.id,'Bukti belum dapat diteruskan oleh bot toko. Minta pelanggan kirim ulang di chat bot toko setelah menekan “Sudah bayar”.',message,sendMessage);}}
+  if (name === 'store-stock') {
+    if (!args) {
+      const rows = [];
+      for (const [plan, planLabel] of Object.entries(STORE_PLANS)) {
+        for (const [tier, item] of Object.entries(STORE_TIERS)) {
+          const stock = await getAvailableStoreStock(plan, tier, { env });
+          rows.push(`${plan}/${tier} · ${item.label}: ${stock.configured === null ? 'belum diatur' : `${stock.available} tersedia dari ${stock.configured}`}`);
+        }
+      }
+      return reply(message.chat.id, `Stok katalog saat ini:\n${rows.join('\n')}\n\nUbah: /store-stock set <telegram|whatsapp> <free|standard|pro|ultra> <0–100000>. Angka 0 menutup stok paket. Perubahan tersimpan di data server, tidak mengubah linadigital.env; order yang sudah ada tidak dibatalkan.`, message, sendMessage);
+    }
+    const match = args.match(/^set\s+(telegram|whatsapp)\s+(free|standard|pro|ultra)\s+(\d+)$/i);
+    if (!match) return reply(message.chat.id, 'Format: /store-stock set <telegram|whatsapp> <free|standard|pro|ultra> <0–100000>, atau /store-stock untuk melihat stok.', message, sendMessage);
+    try {
+      const [, plan, tier, quantity] = match;
+      const result = await setStoreStock(plan.toLowerCase(), tier.toLowerCase(), Number(quantity), ownerId, { env });
+      const current = await getAvailableStoreStock(result.plan, result.tier, { env });
+      return reply(message.chat.id, `Stok ${result.plan}/${result.tier} diubah dari ${result.previous ?? 'belum diatur'} menjadi ${result.stock}. Tersedia sekarang: ${current.available}. Perubahan langsung berlaku untuk katalog/order baru; order yang sudah ada tidak dibatalkan.`, message, sendMessage);
+    } catch (error) { return reply(message.chat.id, `Stok tidak diubah: ${error.message || 'gagal.'}`, message, sendMessage); }
+  }
   if (name==='store-orders' || name==='store-deposits' || name==='store-transfers') {
     const all=await adminStoreLists({env});
     const rows = name==='store-orders' ? all.orders.map(o=>`${o.id} · ${o.userId} · ${o.plan}/${o.tier} ${o.days}h · ${moneyIDR(o.priceIDR)} · ${o.paymentMethod} · ${o.status}`) : name==='store-deposits' ? all.deposits.map(d=>`${d.id} · ${d.userId} · ${moneyIDR(d.amountIDR)} ${d.paymentMethod} · ${d.status}`) : all.transfers.map(t=>`${t.id} · ${t.senderId} → ${t.receiverId} · ${moneyIDR(t.amountIDR)} · ${t.status}`);
@@ -83,6 +103,7 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
   const command = commandParts(sourceText);
   if (command) {
     const { name, args } = command;
+    if (name === 'wa-pairing') return reply(message.chat.id, 'Pairing WhatsApp tidak dibuat atau dipantau lewat chat ini, dan aku tidak akan mengirim kode/QR ke Telegram. Jika owner sudah mengaktifkan WHATSAPP_ENABLED dan memasukkan PAIRING_NUMBER sendiri di Environment panel privat, mulai ulang layanan WhatsApp; kode sementara hanya dapat dilihat owner lewat tombol pairing di dashboard web HTTPS dan berlaku sekitar 1 menit. Jangan kirim nomor atau kode ke chat. Kalau belum muncul, cek konfigurasi privat dan status proses WhatsApp di panel.', message, sendMessage);
     if (name === 'status') {
       const candidatePort = Number(env.PORT || env.SERVER_PORT || 3000);
       let webStatus = 'tidak terjangkau';
@@ -202,7 +223,7 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
       } catch (error) { return reply(message.chat.id, error.message || 'Perubahan akses gagal.', message, sendMessage); }
     }
     if (name.startsWith('store-')) { const handled = await storeAdminCommand(command, message, {env,sendMessage,fetchImpl}); if (handled) return handled; }
-    if (name === 'menu' || name === 'help' || name === 'start') return reply(message.chat.id, `TOKO DIGITAL LINA · AGENT OWNER PRIVAT\nAI: /ai\nOwner: /o, /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto\nPemetaan: v1 Gemini, v2 Groq, v3 OpenRouter\nMedia: /play, /mp3, /tt, /hd, /hdv, /sa, /brat, /bratpjg, /genefoto\nPencarian: /search, /ytscan, /ytmusicsearch\nUtilitas: /ping, /infocuaca, /artikan, /kamus, /math\n\nAgent hanya membalas DM owner. Status: /status. Akses media WA: /wa-users, /wa-audit, /wa-revoke, /wa-restore, lalu /wa-confirm <ID>. Code-agent owner-only: /code-help, /code-files, /code-read, /code-fix, /code-show, /code-apply, /code-rollback + /code-confirm-rollback, /code-audit. AI pelanggan: /customer-ai, /customer-ai on/off, /customer-ai limit <1–20>.\nToko: /store-orders, /store-deposits, /store-transfers, /store-proof, /store-approve-order, /store-activate-order, /store-reject-order, /store-approve-deposit, /store-reject-deposit, /store-approve-transfer, /store-reject-transfer. Key diisi hanya melalui Environment panel/linadigital.env privat; jangan kirim secret lewat chat.`, message, sendMessage);
+    if (name === 'menu' || name === 'help' || name === 'start') return reply(message.chat.id, `TOKO DIGITAL LINA · AGENT OWNER PRIVAT\nAI: /ai\nOwner: /o, /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto\nPemetaan: v1 Gemini, v2 Groq, v3 OpenRouter\nMedia: /play, /mp3, /tt, /hd, /hdv, /sa, /brat, /bratpjg, /genefoto\nPencarian: /search, /ytscan, /ytmusicsearch\nUtilitas: /ping, /infocuaca, /artikan, /kamus, /math\n\nAgent hanya membalas DM owner. Status: /status. Akses media WA: /wa-users, /wa-audit, /wa-revoke, /wa-restore, lalu /wa-confirm <ID>. Pairing WhatsApp: /wa-pairing (kode hanya di dashboard owner HTTPS, tidak lewat chat). Code-agent owner-only: /code-help, /code-files, /code-read, /code-fix, /code-show, /code-apply, /code-rollback + /code-confirm-rollback, /code-audit. AI pelanggan: /customer-ai, /customer-ai on/off, /customer-ai limit <1–20>.\nToko: /store-stock, /store-stock set <telegram|whatsapp> <free|standard|pro|ultra> <0–100000>, /store-orders, /store-deposits, /store-transfers, /store-proof, /store-approve-order, /store-activate-order, /store-reject-order, /store-approve-deposit, /store-reject-deposit, /store-approve-transfer, /store-reject-transfer. Key diisi hanya melalui Environment panel/linadigital.env privat; jangan kirim secret lewat chat.`, message, sendMessage);
     if (name === 'keys' || (name === 'list' && args.toLowerCase() === 'key')) return reply(message.chat.id, ownerKeysText(env), message, sendMessage);
     if (['o', 'aw', 'owner', 'menu_owner', 'menuowner'].includes(name)) return reply(message.chat.id, `PANEL OWNER · ${env.BOT_NAME || 'Toko Digital Lina'}\nAgent ini privat untuk OWNER_CHAT_ID=${ownerId}.\n${ownerKeysText(env)}\n\nPerintah: /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto.`, message, sendMessage);
     const add = name.match(/^(?:addkey|newkey)-(v[1-3]|[1-3])-(\d+)$/);
@@ -215,6 +236,9 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
     }
     if (name === 'aim' || name === 'aic') return reply(message.chat.id, 'Agent ini hanya memakai tiga provider owner: v1 Gemini, v2 Groq, v3 OpenRouter. Gunakan /ai.', message, sendMessage);
   }
+
+  const asksWhatsAppPairing = /\b(?:whatsapp|wa)\b/i.test(sourceText) && /\b(?:pair(?:ing)?|kode|code|pantau|monitor|generate|tarik|kirim|tautkan|linked devices|perangkat tertaut)\b/i.test(sourceText);
+  if (!command && asksWhatsAppPairing) return reply(message.chat.id, 'Aku tidak bisa memantau sesi WA atau menarik/mengirim kode pairing dari chat. Pairing harus dimulai oleh proses WhatsApp server yang dikonfigurasi owner; kalau kode berhasil dibuat, bukanya sendiri lewat tombol pairing di dashboard web HTTPS owner (berlaku sekitar 1 menit). Jangan kirim nomor/kode di Telegram. Detail: /wa-pairing.', message, sendMessage);
 
   let safeUpdate = update;
   if (command && (/^usekey-(?:v[1-3]|[1-3])-\d+$/.test(command.name) || /^useprovider-v[1-3]$/.test(command.name))) {

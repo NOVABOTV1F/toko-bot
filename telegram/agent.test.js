@@ -35,6 +35,40 @@ test('Telegram agent supports owner chat, WIB time, raw GitHub read, and tools',
   assert.equal(sent.length,4);
 });
 
+test('Telegram /play sends status and watch/post media without an undefined send binding', async () => {
+  const sent = [], media = [], downloaded = [];
+  const mediaServices = {
+    getSourceMetadata: async url => ({ title: 'Test track', source: url }),
+    downloadNazeVideo: async url => { downloaded.push(['video', url]); return { buffer: Buffer.from('video'), mime: 'video/mp4' }; },
+    downloadNazeMp3: async url => { downloaded.push(['audio', url]); return { buffer: Buffer.from('audio'), mime: 'audio/mpeg' }; },
+    getTimedLyrics: async () => ({ lrc: null }),
+  };
+  const urls = ['https://youtube.com/watch?v=WVRqPZaFjzw', 'https://youtube.com/post/Ugkx_example?surface=shorts'];
+  for (const url of urls) {
+    const result = await handleTelegramUpdate(makeUpdate(`/play ${url}`), {
+      env: { OWNER_CHAT_ID: '11' }, mediaServices,
+      sendMessage: async (...args) => sent.push(args), sendMedia: async (...args) => media.push(args),
+    });
+    assert.equal(result.ignored, false);
+    assert.match(result.answer, /Selesai, media terkirim/);
+  }
+  assert.equal(sent.filter(([, text]) => String(text).includes('Status: permintaan diterima')).length, 2);
+  assert.deepEqual(downloaded.map(([, url]) => url), urls.flatMap(url => [url, url]));
+  assert.equal(media.length, 4);
+  assert.equal(media.filter(([, payload]) => payload.method === 'sendVideo').length, 2);
+  assert.equal(media.filter(([, payload]) => payload.method === 'sendAudio').length, 2);
+});
+
+test('Telegram /play remains private-owner-only and does not invoke media services for other chats', async () => {
+  let invoked = 0, sent = 0;
+  const result = await handleTelegramUpdate(makeUpdate('/play https://youtube.com/watch?v=example', { chatId: 12, userId: 12 }), {
+    env: { OWNER_CHAT_ID: '11' },
+    mediaServices: { getSourceMetadata: async () => { invoked++; }, downloadNazeVideo: async () => { invoked++; }, downloadNazeMp3: async () => { invoked++; } },
+    sendMessage: () => { sent++; }, sendMedia: () => { invoked++; },
+  });
+  assert.equal(result.ignored, true); assert.equal(invoked, 0); assert.equal(sent, 0);
+});
+
 test('Telegram private agent exposes only the three configured AI providers', async () => {
   const sent=[];let calls=0;
   const env={OWNER_CHAT_ID:'11',AI_GEMINI_KEY_1:'dummy-general-key',DKEY_API_KEY:'must-not-be-used'};

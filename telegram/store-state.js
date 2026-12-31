@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
@@ -19,6 +20,7 @@ const bool = (value) => /^(1|true|yes|on)$/i.test(String(value || ''));
 const clone = (value) => structuredClone(value);
 
 function storeFile(env = process.env) { return path.resolve(env.TELEGRAM_STORE_DATA_PATH || path.join('data', 'telegram-store.json')); }
+function storeSettingsFile(env = process.env) { return path.resolve(env.TELEGRAM_STORE_SETTINGS_PATH || path.join('data', 'telegram-store-settings.json')); }
 function parseObject(value) { try { const parsed = JSON.parse(String(value || '')); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}; } catch { return {}; } }
 function normalizedDb(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Data toko Telegram rusak; pulihkan data/telegram-store.json sebelum melanjutkan.');
@@ -99,8 +101,31 @@ function exactPrice(env, plan, tier, days) {
 }
 function draft25Price(plan, tier) { return DEFAULT_BASE_25?.[plan]?.[tier] ?? null; }
 function stockValue(env, plan, tier) {
-  const table = parseObject(env.STORE_STOCK_JSON); const value = table?.[plan]?.[tier];
+  const table = parseObject(env.STORE_STOCK_JSON); let value = table?.[plan]?.[tier];
+  try {
+    const settings = JSON.parse(readFileSync(storeSettingsFile(env), 'utf8'));
+    if (!settings || settings.version !== 1 || !settings.stock || typeof settings.stock !== 'object' || Array.isArray(settings.stock)) throw new Error('Format pengaturan stok rusak.');
+    if (Object.hasOwn(settings.stock?.[plan] || {}, tier)) value = settings.stock[plan][tier];
+  } catch (error) { if (error.code !== 'ENOENT') throw new Error('Pengaturan stok tersimpan rusak; checkout dihentikan sampai owner memperbaiki file data/telegram-store-settings.json.'); }
   return value!==null&&value!==undefined&&!(typeof value==='string'&&!value.trim())&&Number.isSafeInteger(Number(value))&&Number(value)>=0?Number(value):null;
+}
+export async function setStoreStock(plan, tier, quantity, actorId, { env = process.env, now = new Date().toISOString() } = {}) {
+  if (String(actorId) !== String(env.OWNER_CHAT_ID || '')) throw new Error('Akses owner ditolak.');
+  if (!Object.hasOwn(STORE_PLANS, plan) || !Object.hasOwn(STORE_TIERS, tier)) throw new Error('Jenis bot atau paket tidak valid.');
+  const stock = Number(quantity);
+  if (!Number.isSafeInteger(stock) || stock < 0 || stock > 100000) throw new Error('Stok harus angka bulat 0–100000.');
+  const file = storeSettingsFile(env); await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const release = await acquireLock(file);
+  try {
+    let settings = await readJson(file);
+    if (settings && (settings.version !== 1 || !settings.stock || typeof settings.stock !== 'object' || Array.isArray(settings.stock))) throw new Error('File pengaturan stok rusak; tidak ada perubahan dibuat.');
+    settings ||= { version: 1, stock: {}, audit: [] };
+    const previous = stockValue(env, plan, tier);
+    settings.stock[plan] ||= {}; settings.stock[plan][tier] = stock;
+    settings.updatedAt = now; settings.audit = [...(Array.isArray(settings.audit) ? settings.audit : []), { action: 'set_stock', plan, tier, previous, stock, actor: String(actorId), at: now }].slice(-100);
+    await writeAtomic(file, settings);
+    return { plan, tier, previous, stock };
+  } finally { await release(); }
 }
 function paymentNumber(env, method) { return method === 'DANA' ? String(env.STORE_DANA_PHONE || '').trim() : method === 'GoPay' ? String(env.STORE_GOPAY_PHONE || '').trim() : ''; }
 export function getStoreCatalog(env = process.env) {

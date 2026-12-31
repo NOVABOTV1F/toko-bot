@@ -6,7 +6,7 @@ import { getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js
 const MAX_REPLY = 4000;
 const MAX_PAGE = 1_000_000;
 const MAX_TELEGRAM_FILE = 20 * 1024 * 1024;
-const SYSTEM_PROMPT = 'Kamu agen AI pribadi Telegram. Jawab dalam bahasa Indonesia santai/gaul yang natural, ringkas, ramah, dan tetap jelas; ikuti gaya bahasa user tanpa berlebihan. Tools yang tersedia terbatas pada cek website via perintah “cek website <URL>”, baca file raw GitHub via “baca github <raw URL>”, dan cek waktu WIB via pertanyaan waktu. Jangan mengaku sudah melakukan tool jika belum. Akses hanya untuk owner.';
+const SYSTEM_PROMPT = 'Kamu agen AI pribadi Telegram untuk owner. Jawab bahasa Indonesia santai, jelas, dan jujur. Perintah nyata hanya yang tercantum pada /menu dan dikerjakan oleh kode aplikasi; jangan mengklaim bisa membaca project/server lokal, mengubah stok, memantau proses WhatsApp, menghasilkan kode pairing, mengirim file/pesan, atau melakukan aksi apa pun kecuali hasil tool/perintah yang memang membuktikannya. WhatsApp pairing harus dikonfigurasi owner di server dan kode hanya dilihat sendiri melalui panel HTTPS owner, bukan diminta/dikirim di chat. Jangan mengulang nomor telepon, kode pairing, token, atau secret yang user tulis. Untuk fitur yang tidak ada, jelaskan batasnya dan berikan perintah/flow yang benar-benar tersedia. Jangan mengaku sudah melakukan tool jika belum. Akses hanya untuk owner.';
 const history = new Map();
 const moderationCounts = new Map();
 const mediaCommands = new Set(['play','mp3','tt','hd','hdv','sa','brat','bratpjg','genefoto']);
@@ -121,12 +121,12 @@ async function weather(code, fetchImpl) {
   const location = data?.lokasi || {};
   return [`Cuaca BMKG: ${location.desa || location.kecamatan || value}`, ...rows.map(x => `${x.local_datetime || x.datetime || ''}: ${x.weather_desc || x.weather || '—'}, ${x.t || '—'}°C, kelembapan ${x.hu || '—'}%`) ].join('\n');
 }
-async function dispatch(command, { message, chatId, userId, env, sendMessage, sendMedia, fetchImpl, now, persistMemory = false }) {
+async function dispatch(command, { message, chatId, userId, env, sendMessage, sendMedia, fetchImpl, now, persistMemory = false, mediaServices }) {
   const { name, arg } = command;
   const quoted = message.reply_to_message || message;
   const replyTo = message.message_id;
   const respond = (text) => String(text).slice(0, MAX_REPLY);
-  const mediaQueueOptions = (label) => ({ onQueued: ({ position, reason, minFreeDiskBytes }) => send(chatId, `Permintaan ${label} masuk antrean #${position}. Bot akan lanjut otomatis setelah job sebelumnya selesai.${reason === 'disk' ? ` Menunggu ruang kosong minimal ${Math.round(minFreeDiskBytes / 1024 / 1024)} MB.` : ''}`, { replyTo }) });
+  const mediaQueueOptions = (label) => ({ onQueued: ({ position, reason, minFreeDiskBytes }) => sendMessage(chatId, `Permintaan ${label} masuk antrean #${position}. Bot akan lanjut otomatis setelah job sebelumnya selesai.${reason === 'disk' ? ` Menunggu ruang kosong minimal ${Math.round(minFreeDiskBytes / 1024 / 1024)} MB.` : ''}`, { replyTo }) });
   if (name === 'start') return respond(`Agen Telegram siap.\n${menuText()}`);
   if (name === 'riset-terakhir' || name === 'researchlast') { const record = await getTelegramResearch(chatId); return record ? respond(`RISET TERAKHIR · ${record.query}\nMulai: ${formatResearchTime(new Date(record.startedAt))} WIB\nSelesai: ${formatResearchTime(new Date(record.completedAt))} WIB\nTotal nyata: ${formatElapsed(record.elapsedMs)}\n\n${record.details}`) : respond('Belum ada arsip riset tersimpan di chat ini.'); }
   if (name === 'lupamemori' || name === 'forgetmemory') { await clearTelegramMemory(chatId); history.delete(String(chatId)); return respond('Backup ringkasan teks dan arsip riset chat pribadi ini sudah dihapus dari data lokal bot.'); }
@@ -170,9 +170,10 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
     if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
     try {
       return await withResourceJob(async()=>{
-      await send(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Hasil dikirim saat file siap; tanpa progress palsu.', { replyTo });
-      const mod = await getExternalModules();
-      const meta = await (await import('../bot/src/music.js')).getSourceMetadata(arg,{fetchImpl});
+      await sendMessage(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Hasil dikirim saat file siap; tanpa progress palsu.', { replyTo });
+      const mod = mediaServices || await getExternalModules();
+      const music = mediaServices || await import('../bot/src/music.js');
+      const meta = await music.getSourceMetadata(arg,{fetchImpl});
       const failures = [];
       if (name !== 'mp3') {
         try { const video = await mod.downloadNazeVideo(arg).catch(() => mod.downloadLocalVideo(arg)); await sendFile(sendMedia, chatId, 'sendVideo', video.buffer, 'video.mp4', video.mime || 'video/mp4', `${meta.title||'Video hasil unduh'}${meta.artist?` · ${meta.artist}`:''}. Pastikan kamu berhak menyimpan dan membagikannya.`, replyTo); }
@@ -180,7 +181,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
       }
       try { const audio = await mod.downloadNazeMp3(arg).catch(() => mod.downloadLocalMp3(arg)); await sendFile(sendMedia, chatId, 'sendAudio', audio.buffer, 'audio.mp3', audio.mime || 'audio/mpeg', `${meta.title||'Audio'}${meta.artist?` · ${meta.artist}`:''} · MP3 128 kbps.`, replyTo); }
       catch (error) { failures.push({ reason: error }); }
-      if (name === 'play') { const timed = await (await import('../bot/src/music.js')).getTimedLyrics(arg,{fetchImpl}); if (timed.lrc) await sendFile(sendMedia,chatId,'sendDocument',Buffer.from(timed.lrc,'utf8'),`${timed.title||'lyrics'}.lrc`,'text/plain','Lirik bertimestamp.',replyTo); else await respond('Lirik bertimestamp: no lirik.'); }
+      if (name === 'play') { const timed = await music.getTimedLyrics(arg,{fetchImpl}); if (timed.lrc) await sendFile(sendMedia,chatId,'sendDocument',Buffer.from(timed.lrc,'utf8'),`${timed.title||'lyrics'}.lrc`,'text/plain','Lirik bertimestamp.',replyTo); else await respond('Lirik bertimestamp: no lirik.'); }
       return failures.length ? `Selesai sebagian. ${failures.length} file gagal diunduh. ${failures.map(x=>x.reason?.message||'coba lagi').join(' ')}` : `Selesai, media terkirim.`;
       },'telegram-download',mediaQueueOptions('download'));
     } catch (error) { return respond(error.message || 'Unduhan gagal.'); }
@@ -296,7 +297,7 @@ export async function moderateTelegramUpdate(update,{env=process.env,fetchImpl=f
   }
   return false;
 }
-export async function handleTelegramUpdate(update, { env=process.env, sendMessage, sendMedia, fetchImpl=fetch, now=()=>new Date() }={}) {
+export async function handleTelegramUpdate(update, { env=process.env, sendMessage, sendMedia, fetchImpl=fetch, now=()=>new Date(), mediaServices }={}) {
   const message=update?.message;
   if (!message?.chat) return {ignored:true};
   const privateOwner=message.chat.type==='private' && String(message.chat.id)===String(env.OWNER_CHAT_ID||'') && (!message.from || String(message.from.id)===String(env.OWNER_CHAT_ID||''));
@@ -309,7 +310,7 @@ export async function handleTelegramUpdate(update, { env=process.env, sendMessag
   const command=commandOf(text);
   let answer;
   if(command) {
-    try { answer=await dispatch(command,{message,chatId,userId:message.from?.id||chatId,env,sendMessage:send,sendMedia,fetchImpl,now,persistMemory:privateOwner}); }
+    try { answer=await dispatch(command,{message,chatId,userId:message.from?.id||chatId,env,sendMessage:send,sendMedia,fetchImpl,now,persistMemory:privateOwner,mediaServices}); }
     catch(error) { answer=error?.message||'Perintah gagal dijalankan.'; }
   } else {
     try { answer=await runTool(text,fetchImpl,now); }

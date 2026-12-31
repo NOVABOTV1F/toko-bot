@@ -6,7 +6,7 @@ import path from 'node:path';
 import {
   attachStorePaymentProof, claimStoreDepositPayment, claimStoreOrderPayment, createStoreDeposit,
   createStoreOrder, createStoreTransfer, getAvailableStoreStock, getStoreBalance, getStorePrice,
-  reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, storeOrderInfo, touchStoreUser,
+  reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, setStoreStock, storeOrderInfo, touchStoreUser,
 } from './store-state.js';
 
 async function fixture(extra={}) {
@@ -80,4 +80,18 @@ test('concurrent Free requests cannot exceed configured stock',async t=>{
   const f=await fixture({STORE_STOCK_JSON:'{"telegram":{"free":1}}'});t.after(f.cleanup);await user(f.env,'7');await user(f.env,'8');
   const results=await Promise.allSettled(['7','8'].map((id,i)=>createStoreOrder({userId:id,plan:'telegram',tier:'free',days:25,paymentMethod:'Gratis',updateId:`c${i}`,env:f.env})));
   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);assert.equal(results.filter(r=>r.status==='rejected').length,1);
+});
+
+
+test('owner stock settings persist safely and affect live availability; other actors are denied', async t => {
+  const f = await fixture({ STORE_STOCK_JSON: '{\"telegram\":{\"free\":2}}' }); t.after(f.cleanup);
+  f.env.TELEGRAM_STORE_SETTINGS_PATH = path.join(path.dirname(f.env.TELEGRAM_STORE_DATA_PATH), 'settings.json');
+  assert.equal((await getAvailableStoreStock('telegram', 'free', { env: f.env })).available, 2);
+  await assert.rejects(setStoreStock('telegram', 'free', 0, 'other', { env: f.env }), /Akses owner/);
+  const changed = await setStoreStock('telegram', 'free', 5, '9001', { env: f.env, now: '2026-12-31T01:00:00.000Z' });
+  assert.deepEqual(changed, { plan: 'telegram', tier: 'free', previous: 2, stock: 5 });
+  assert.equal((await getAvailableStoreStock('telegram', 'free', { env: f.env })).available, 5);
+  const saved = JSON.parse(await fs.readFile(f.env.TELEGRAM_STORE_SETTINGS_PATH, 'utf8'));
+  assert.equal(saved.stock.telegram.free, 5); assert.equal(saved.audit.at(-1).actor, '9001');
+  assert.equal((await fs.stat(f.env.TELEGRAM_STORE_SETTINGS_PATH)).mode & 0o077, 0);
 });
