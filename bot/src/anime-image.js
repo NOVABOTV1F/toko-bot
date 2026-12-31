@@ -4,9 +4,8 @@ const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const CACHE_MS = 10 * 60 * 1000;
 const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const IMAGE_HOSTS = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org']);
-let cachedImage;
-let pendingRequest;
-const defaultFetch = globalThis.fetch;
+const candidateCache = new WeakMap();
+const pendingCandidateSearches = new WeakMap();
 
 function textOnly(value) {
   return String(value || '')
@@ -59,7 +58,7 @@ async function readImage(response) {
   return { buffer, mime: type };
 }
 
-async function fetchFreshAnimeImage(fetcher, rng) {
+async function searchAnimeCandidates(fetcher) {
   const params = new URLSearchParams({
     action: 'query', format: 'json', generator: 'search', gsrnamespace: '6',
     gsrsearch: 'anime girl illustration', gsrlimit: '20', prop: 'imageinfo',
@@ -89,12 +88,31 @@ async function fetchFreshAnimeImage(fetcher, rng) {
     if (!info || !IMAGE_MIMES.has(String(info.mime || '').toLowerCase()) || !licenseAllowed(licenseName)) continue;
     if (!imageUrl || !sourceUrl || !title) continue;
     if (/^CC BY\s+\d/i.test(licenseName) && !artist) continue;
-    candidates.push({ info, imageUrl, sourceUrl, title, artist, licenseName, licenseUrl });
+    candidates.push({ imageUrl, sourceUrl, title, artist, licenseName, licenseUrl });
   }
 
   if (!candidates.length) throw new Error('Tidak ada gambar anime berlisensi terbuka yang sesuai.');
-  const index = Math.min(candidates.length - 1, Math.max(0, Math.floor(Number(rng()) * candidates.length)));
-  const chosen = candidates[index];
+  return candidates;
+}
+
+async function getAnimeCandidates(fetcher, rng, now) {
+  const current = candidateCache.get(fetcher);
+  if (current && current.expiresAt > now()) return current;
+  const pending = pendingCandidateSearches.get(fetcher);
+  if (pending) return pending;
+
+  const request = searchAnimeCandidates(fetcher).then(candidates => {
+    const initialIndex = Math.min(candidates.length - 1, Math.max(0, Math.floor(Number(rng()) * candidates.length)));
+    const entry = { candidates, nextIndex: initialIndex, expiresAt: now() + CACHE_MS };
+    candidateCache.set(fetcher, entry);
+    return entry;
+  });
+  pendingCandidateSearches.set(fetcher, request);
+  try { return await request; }
+  finally { if (pendingCandidateSearches.get(fetcher) === request) pendingCandidateSearches.delete(fetcher); }
+}
+
+async function downloadAnimeImage(chosen, fetcher) {
   const mediaResponse = await fetcher(chosen.imageUrl, {
     headers: { 'user-agent': USER_AGENT, accept: 'image/jpeg,image/png,image/webp' },
     redirect: 'error',
@@ -115,18 +133,10 @@ async function fetchFreshAnimeImage(fetcher, rng) {
   };
 }
 
-/** Downloads an attributed, openly licensed anime illustration from Wikimedia Commons. */
+/** Downloads an attributed, openly licensed anime illustration and rotates through search results. */
 export async function fetchAnimeImage({ fetcher = globalThis.fetch, rng = Math.random, now = Date.now } = {}) {
-  const canCache = fetcher === defaultFetch;
-  if (canCache && cachedImage && cachedImage.expiresAt > now()) return cachedImage.image;
-  if (canCache && pendingRequest) return pendingRequest;
-
-  const request = fetchFreshAnimeImage(fetcher, rng);
-  if (!canCache) return request;
-  pendingRequest = request;
-  try {
-    const image = await request;
-    cachedImage = { image, expiresAt: now() + CACHE_MS };
-    return image;
-  } finally { pendingRequest = undefined; }
+  const pool = await getAnimeCandidates(fetcher, rng, now);
+  const chosen = pool.candidates[pool.nextIndex];
+  pool.nextIndex = (pool.nextIndex + 1) % pool.candidates.length;
+  return downloadAnimeImage(chosen, fetcher);
 }

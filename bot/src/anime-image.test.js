@@ -36,6 +36,28 @@ test('fetches a random Wikimedia anime illustration and returns license attribut
   assert.match(image.credit,/commons\.wikimedia\.org\/wiki\/File:Anime_portrait\.png/);
 });
 
+test('reuses the Commons search result pool but rotates to a different licensed image for each menu', async () => {
+  const calls=[];
+  const fetcher=async(url)=>{
+    const value=String(url);
+    calls.push(value);
+    if(value.startsWith('https://commons.wikimedia.org/w/api.php?')) return apiResponse({
+      1:commonsFile({title:'File:First anime.png',url:'https://upload.wikimedia.org/wikipedia/commons/first.png'}),
+      2:commonsFile({title:'File:Second anime.png',url:'https://upload.wikimedia.org/wikipedia/commons/second.png'}),
+    });
+    return new Response(new Uint8Array([1,2,3]),{status:200,headers:{'content-type':'image/png'}});
+  };
+  const first=await fetchAnimeImage({fetcher,rng:()=>0,now:()=>1000});
+  const second=await fetchAnimeImage({fetcher,rng:()=>0,now:()=>1000});
+  assert.equal(calls.filter(url=>url.includes('/w/api.php?')).length,1);
+  const downloaded=calls.filter(url=>url.includes('upload.wikimedia.org'));
+  assert.equal(downloaded.length,2);
+  assert.notEqual(downloaded[0],downloaded[1]);
+  assert.notEqual(first.title,second.title);
+  assert.match(first.credit,/Wikimedia Commons/);
+  assert.match(second.credit,/Wikimedia Commons/);
+});
+
 test('rejects image URLs outside Wikimedia upload hosts before download', async () => {
   let calls=0;
   const fetcher=async(url)=>{calls++;return apiResponse({1:commonsFile({url:'https://evil.example/image.png'})});};

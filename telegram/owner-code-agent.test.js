@@ -97,6 +97,6 @@ test('automatic check runner executes fixed node checks/tests with secret env re
   try {
     const result = await runOwnerCodeChecks(root);
     assert.equal(result.passed, true, result.summary);
-    assert.match(result.summary, /node --check .*; 1 test lulus/);
+    assert.match(result.summary, /node --check 2 file; 1 test lulus\./);
   } finally { if (previous === undefined) delete process.env.DKEY_API_KEY; else process.env.DKEY_API_KEY = previous; }
 });

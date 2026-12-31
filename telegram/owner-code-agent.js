@@ -267,9 +267,12 @@ async function runProjectTests(root) {
     }
     const testFiles = unique.filter(file => /\.test\.m?js$/i.test(file));
     if (!testFiles.length) return { passed: false, summary: 'Tidak ada test file untuk dijalankan.' };
-    const result = await runNode(root, ['--test', '--test-concurrency=1', ...testFiles], env, 90000);
-    const counts = result.output.match(/ℹ tests (\d+)\s+ℹ suites (\d+)\s+ℹ pass (\d+)\s+ℹ fail (\d+)/);
-    const summary = result.code === 0 ? `node --check ${unique.length} file; ${counts?.[3] || '?'} test lulus.` : result.timedOut ? 'Test melewati batas 90 detik.' : `Test gagal (exit ${result.code}); output tidak ditampilkan agar tidak membocorkan konfigurasi.`;
+    // TAP's final summary is stable across supported Node versions (22+), unlike
+    // the localized/spec reporter symbols that vary between Node releases.
+    const result = await runNode(root, ['--test', '--test-reporter=tap', '--test-concurrency=1', ...testFiles], env, 90000);
+    const passCount = result.output.match(/^# pass (\d+)\s*$/m)?.[1];
+    const testSummary = passCount ? `${passCount} test lulus` : 'semua test lulus';
+    const summary = result.code === 0 ? `node --check ${unique.length} file; ${testSummary}.` : result.timedOut ? 'Test melewati batas 90 detik.' : `Test gagal (exit ${result.code}); output tidak ditampilkan agar tidak membocorkan konfigurasi.`;
     return { passed: result.code === 0, summary };
   } finally { await fs.rm(tempDir, { recursive: true, force: true }); }
 }
