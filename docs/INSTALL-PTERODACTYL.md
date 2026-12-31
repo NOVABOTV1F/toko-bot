@@ -39,13 +39,13 @@ Cek tool yang disediakan egg:
 bash install-tools.sh --check
 ```
 
-Jika Python 3 dan pip tersedia, instal `yt-dlp` ringan ke folder lokal source dengan:
+Untuk YouTube modern, yt-dlp perlu runtime JavaScript eksternal dan komponen `yt-dlp-ejs`. Instal versi terbaru beserta dependensi default ke folder lokal source dengan:
 
 ```sh
 bash install-tools.sh --install
 ```
 
-Tool lokal otomatis ditemukan saat aplikasi start. Skrip tidak butuh root untuk bagian `yt-dlp`, tetapi tetap perlu koneksi internet saat instalasi. **ffmpeg harus sudah tersedia dari egg/server** untuk MP3 dan penggabungan audio-video. Pterodactyl Universal sering tidak memberi akses root, jadi skrip tidak akan mengubah sistem diam-diam. Bila kamu memang punya server Debian/Ubuntu dengan akses root dan ruang disk cukup, `bash install-tools.sh --system` memasang ffmpeg/Python lewat apt lalu yt-dlp. Pada egg tanpa root, minta host menambahkan ffmpeg atau pilih image Node yang menyediakannya.
+Sesudah instalasi, jalankan `bash install-tools.sh --check`: harus terlihat dukungan JS runtime dan `yt-dlp-ejs`. Downloader memakai Node.js 22+ (`--js-runtimes node`); skrip tidak memasang Node/ffmpeg dan tidak butuh root untuk `yt-dlp`, tetapi tetap perlu Python 3 + pip + koneksi internet saat instalasi. **ffmpeg harus sudah tersedia dari egg/server** untuk MP3 dan penggabungan audio-video. Restart proses bot setelah menginstal agar wrapper lokal masuk ke PATH. Pterodactyl Universal sering tidak memberi akses root, jadi skrip tidak akan mengubah sistem diam-diam. Bila kamu memang punya server Debian/Ubuntu dengan akses root dan ruang disk cukup, `bash install-tools.sh --system` memasang ffmpeg/Python lewat apt lalu yt-dlp. Pada egg tanpa root, minta host menambahkan ffmpeg atau pilih image Node yang menyediakannya.
 
 Skrip ini hanya memasang alat umum, bukan kredensial, tidak mengaktifkan fitur downloader, dan tidak melewati batas media. Server 1 GB RAM / 3 GB disk sebaiknya tetap di mode uji ringan dan jangan mengunduh video panjang/banyak sekaligus.
 

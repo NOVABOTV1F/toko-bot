@@ -7,8 +7,11 @@ export async function youtubeSearch(query,limit=15){
  const html=await res.text(); const match=html.match(/var ytInitialData\s*=\s*(\{.*?\});<\/script>/s)||html.match(/ytInitialData\s*=\s*(\{.*?\});/s);
  if(!match)throw new Error('YouTube tidak memberikan data hasil yang dapat dibaca.');
  const data=JSON.parse(match[1]),rows=[];
- function walk(o){if(!o||typeof o!=='object'||rows.length>=limit)return;if(o.videoRenderer?.videoId){const v=o.videoRenderer;rows.push({id:v.videoId,title:(v.title?.runs||[]).map(x=>x.text).join(''),channel:(v.ownerText?.runs||v.shortBylineText?.runs||[]).map(x=>x.text).join('')});}for(const v of Object.values(o))if(Array.isArray(v))for(const x of v)walk(x);else if(v&&typeof v==='object')walk(v);}
+ function walk(o){if(!o||typeof o!=='object'||rows.length>=limit)return;if(o.videoRenderer?.videoId){const v=o.videoRenderer;rows.push({id:v.videoId,title:(v.title?.runs||[]).map(x=>x.text).join(''),channel:(v.ownerText?.runs||v.shortBylineText?.runs||[]).map(x=>x.text).join(''),thumbnail:`https://i.ytimg.com/vi/${encodeURIComponent(v.videoId)}/hqdefault.jpg`});}for(const v of Object.values(o))if(Array.isArray(v))for(const x of v)walk(x);else if(v&&typeof v==='object')walk(v);}
  walk(data); return rows.filter(x=>x.id&&x.title);
+}
+export function formatYouTubeResultLinks(rows,limit=19){
+ return rows.slice(0,limit).map((row,i)=>`${String(i+1).padStart(2,'0')}. ${String(row.title||'Tanpa judul').replace(/[\r\n]+/g,' ').slice(0,140)}${row.channel?` · ${String(row.channel).replace(/[\r\n]+/g,' ').slice(0,80)}`:''}\nhttps://youtube.com/watch?v=${encodeURIComponent(row.id)}`).join('\n\n');
 }
 export async function googleSearch(query,limit=8){
  const q=String(query||'').trim();if(!q)throw new Error('Kata kunci kosong.');

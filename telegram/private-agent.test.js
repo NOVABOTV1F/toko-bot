@@ -39,10 +39,11 @@ test('slot and provider shorthand is translated to the existing numeric command 
   assert.equal(Object.hasOwn(seen[0].privateEnv, 'RESEARCH_CHANNEL_ID'), false);
 });
 
-test('legacy fourth-provider commands are disabled in the private Telegram agent', async () => {
+test('legacy fourth-provider commands explain that provider slots are not agent capability limits', async () => {
   let core = 0;
   const result = await handlePrivateTelegramUpdate(update('/aim hi'), { env: { OWNER_CHAT_ID: '11', DKEY_API_KEY: 'must-not-be-used' }, coreHandler: () => { core++; } });
-  assert.match(result.answer, /hanya memakai tiga provider/i);
+  assert.match(result.answer, /bukan batas kemampuan agent/i);
+  assert.match(result.answer, /capabilities/i);
   assert.equal(core, 0);
   assert.doesNotMatch(result.answer, /must-not-be-used/);
 });
@@ -50,6 +51,7 @@ test('legacy fourth-provider commands are disabled in the private Telegram agent
 test('private owner menu does not expose customer or group controls', async () => {
   const result = await handlePrivateTelegramUpdate(update('/menu'), { env: { OWNER_CHAT_ID: '11' } });
   assert.match(result.answer, /agent owner privat/i);
+  assert.match(result.answer, /\/capabilities/);
   assert.match(result.answer, /v1 Gemini, v2 Groq, v3 OpenRouter/i);
   assert.doesNotMatch(result.answer, /\/aim|\/aic|\/nolink|\/open\b/);
 });

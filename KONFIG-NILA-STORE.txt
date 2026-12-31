@@ -145,7 +145,7 @@ Jangan minta password, token bot, API key, atau OTP melalui chat. Token pelangga
 ============================================================
 
 Rancangan yang diminta: simpan memori percakapan hanya sebagai ringkasan teks singkat di DM owner; jangan backup media. Hasil riset detail tersimpan lokal untuk owner, termasuk query, sumber/link, temuan, waktu mulai/selesai, dan durasi aktual. Agent tidak memposting hasil ke channel atau user lain.
-Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 riset terakhir, timestamp mulai/selesai dan elapsed time aktual untuk perintah /search, /ytscan, /ytmusicsearch, serta /riset-terakhir dan /lupamemori. Riset dan memory hanya diproses/diarsipkan di DM owner, tanpa salinan ke channel atau user lain. Belum ada riset agent otonom, notifikasi ke user ID lain, atau pembelian/daftar bot multi-user. Lampiran/media tidak ikut disimpan ke backup teks.
+Sudah disiapkan di source: backup ringkas teks pada chat privat owner, arsip 20 riset terakhir, timestamp mulai/selesai dan elapsed time aktual untuk perintah /search, /ytmch, /ytmusicsearch, serta /riset-terakhir dan /lupamemori. Riset dan memory hanya diproses/diarsipkan di DM owner, tanpa salinan ke channel atau user lain. Belum ada riset agent otonom, notifikasi ke user ID lain, atau pembelian/daftar bot multi-user. Lampiran/media tidak ikut disimpan ke backup teks.
 
 ============================================================
 8) ENV PRIVAT & KETERBATASAN AKTIF

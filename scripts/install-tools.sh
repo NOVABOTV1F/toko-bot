@@ -18,12 +18,19 @@ EOF
 }
 
 check() {
-  local failed=0
-  if command -v node >/dev/null 2>&1; then printf 'OK   Node.js %s\n' "$(node --version)"; else echo 'MISS Node.js'; failed=1; fi
+  local failed=0 ytdlp_cmd=
+  if command -v node >/dev/null 2>&1; then
+    local node_major; node_major="$(node -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)"
+    if [ "$node_major" -ge 22 ]; then printf 'OK   Node.js %s\n' "$(node --version)"; else echo 'MISS Node.js 22+ (dibutuhkan untuk ekstraksi YouTube modern)'; failed=1; fi
+  else echo 'MISS Node.js 22+'; failed=1; fi
   if command -v python3 >/dev/null 2>&1; then printf 'OK   Python %s\n' "$(python3 --version 2>&1)"; else echo 'MISS Python 3 (dibutuhkan yt-dlp lokal)'; failed=1; fi
-  if [ -x "$WRAPPER" ]; then printf 'OK   yt-dlp lokal %s\n' "$("$WRAPPER" --version 2>/dev/null || echo 'wrapper ada, cek gagal')";
-  elif command -v yt-dlp >/dev/null 2>&1; then printf 'OK   yt-dlp %s\n' "$(yt-dlp --version 2>/dev/null || echo 'tersedia')";
+  if [ -x "$WRAPPER" ]; then ytdlp_cmd="$WRAPPER"; printf 'OK   yt-dlp lokal %s\n' "$("$WRAPPER" --version 2>/dev/null || echo 'wrapper ada, cek gagal')";
+  elif command -v yt-dlp >/dev/null 2>&1; then ytdlp_cmd="$(command -v yt-dlp)"; printf 'OK   yt-dlp %s\n' "$(yt-dlp --version 2>/dev/null || echo 'tersedia')";
   else echo 'MISS yt-dlp'; failed=1; fi
+  if [ -n "$ytdlp_cmd" ]; then
+    if "$ytdlp_cmd" --help 2>/dev/null | grep -q -- '--js-runtimes'; then echo 'OK   yt-dlp mendukung JS runtime eksternal'; else echo 'MISS yt-dlp terlalu lama: perbarui dengan bash install-tools.sh --install'; failed=1; fi
+    if PYTHONPATH="$PY_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'from importlib.metadata import distribution; distribution("yt-dlp-ejs")' >/dev/null 2>&1; then echo 'OK   komponen ekstraksi yt-dlp-ejs'; else echo 'MISS yt-dlp-ejs: pasang dengan bash install-tools.sh --install'; failed=1; fi
+  fi
   if command -v ffmpeg >/dev/null 2>&1; then printf 'OK   ffmpeg %s\n' "$(ffmpeg -version 2>&1 | head -n 1)";
   elif [ -n "${FFMPEG_PATH:-}" ] && [ -x "$FFMPEG_PATH" ]; then printf 'OK   ffmpeg %s\n' "$("$FFMPEG_PATH" -version 2>&1 | head -n 1)";
   else echo 'MISS ffmpeg: MP3 dan gabung audio/video belum bisa dipakai'; failed=1; fi
@@ -37,7 +44,7 @@ install_ytdlp() {
     return 1
   }
   mkdir -p "$BIN_DIR" "$PY_DIR"
-  python3 -m pip install --disable-pip-version-check --no-warn-script-location --upgrade --target "$PY_DIR" yt-dlp
+  python3 -m pip install --disable-pip-version-check --no-warn-script-location --upgrade --target "$PY_DIR" 'yt-dlp[default]'
   cat > "$WRAPPER" <<'EOF'
 #!/usr/bin/env sh
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"

@@ -102,11 +102,12 @@ test('Telegram /play remains private-owner-only and does not invoke media servic
   assert.equal(result.ignored, true); assert.equal(invoked, 0); assert.equal(sent, 0);
 });
 
-test('Telegram private agent exposes only the three configured AI providers', async () => {
+test('Telegram legacy aim command clarifies AI provider slots are not capability limits', async () => {
   const sent=[];let calls=0;
   const env={OWNER_CHAT_ID:'11',AI_GEMINI_KEY_1:'dummy-general-key',DKEY_API_KEY:'must-not-be-used'};
   const result=await handleTelegramUpdate(makeUpdate('/aim hello'),{env,fetchImpl:async()=>{calls++;return new Response('{}');},sendMessage:(...args)=>sent.push(args)});
-  assert.match(result.answer,/tidak dipakai di agent Telegram/i);
+  assert.match(result.answer,/bukan batas kemampuan agent/i);
+  assert.match(result.answer,/capabilities/i);
   assert.equal(calls,0);
   assert.doesNotMatch(result.answer,/must-not-be-used/);
 });
@@ -158,11 +159,20 @@ test('Telegram menu and games are available through slash commands', async () =>
   assert.match(game.answer,/huruf|benda/i);
 });
 
-test('Telegram search adapter returns sources and records actual research timing', async () => {
+test('Telegram /ytmch returns a real locally composed contact sheet, links and private research', async () => {
+  const sharp=(await import('sharp')).default,thumb=await sharp({create:{width:32,height:18,channels:3,background:'#456'}}).jpeg().toBuffer();
   const old=globalThis.fetch,rows=Array.from({length:3},(_,i)=>({videoRenderer:{videoId:`id${i}`,title:{runs:[{text:`Song ${i}`}]},ownerText:{runs:[{text:`Artist ${i}`}]}}}));
-  globalThis.fetch=async()=>new Response(`<script>var ytInitialData = ${JSON.stringify({items:rows})};</script>`,{status:200});
-  try { const sent=[];const result=await handleTelegramUpdate(makeUpdate('/ytscan song'),{env:{OWNER_CHAT_ID:'11'},sendMessage:(...args)=>sent.push(args)}); assert.ok(sent.every(([id])=>String(id)==='11'));assert.equal(sent.some(([id])=>String(id)==='-100123'),false);assert.match(result.answer,/RISET/);assert.match(result.answer,/Mulai:/);assert.match(result.answer,/Selesai:/);assert.match(result.answer,/Total nyata:/);assert.match(result.answer,/Song 0/);assert.match(result.answer,/Artist 2/);const saved=await getTelegramResearch('11');assert.match(saved.details,/youtube.com/);assert.ok(saved.completedAt); }
+  globalThis.fetch=async url=>String(url).includes('youtube.com/results')?new Response(`<script>var ytInitialData = ${JSON.stringify({items:rows})};</script>`,{status:200}):String(url).includes('i.ytimg.com')?new Response(thumb,{status:200,headers:{'content-type':'image/jpeg'}}):new Response('not found',{status:404});
+  try { const sent=[],media=[];const result=await handleTelegramUpdate(makeUpdate('/ytmch song'),{env:{OWNER_CHAT_ID:'11'},sendMessage:(...args)=>sent.push(args),sendMedia:(...args)=>media.push(args)}); assert.ok(sent.every(([id])=>String(id)==='11'));assert.equal(sent.some(([id])=>String(id)==='-100123'),false);assert.match(result.answer,/YouTube · 3 hasil/);assert.doesNotMatch(result.answer,/RISET/);assert.match(result.answer,/Song 0/);assert.match(result.answer,/Artist 2/);assert.equal(media.length,1);assert.equal(media[0][1].method,'sendPhoto');const meta=await sharp(media[0][1].buffer).metadata();assert.equal(meta.width,640);assert.equal(meta.height,90);const saved=await getTelegramResearch('11');assert.match(saved.details,/youtube.com/);assert.ok(saved.completedAt); }
   finally {globalThis.fetch=old;}
+});
+
+test('removed /ytscan alias is rejected explicitly and capability help is available', async () => {
+  const result=await handleTelegramUpdate(makeUpdate('/ytscan song'),{env:{OWNER_CHAT_ID:'11'}});
+  assert.match(result.answer,/Perintah tidak dikenal: \/ytscan/);
+  const caps=await handleTelegramUpdate(makeUpdate('/capabilities'),{env:{OWNER_CHAT_ID:'11'}});
+  assert.match(caps.answer,/Backend AI: v1 Gemini/);
+  assert.match(caps.answer,/shell bebas/i);
 });
 
 test('owner private memory is text-only, compact, and deletable', async () => {

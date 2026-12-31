@@ -43,3 +43,11 @@ test('timed lyrics are sent as LRC only when source supplies timestamps', async 
     const doc=sent.find(x=>x[1].document)?.[1];assert.ok(doc);assert.match(doc.fileName,/Example-Song\.lrc/);assert.match(doc.document.toString(),/\[00:01.00\]/);
   }finally{globalThis.fetch=oldFetch;}
 });
+
+test('.ytmch is the active WhatsApp YouTube collage command; old .ytscan is rejected', async () => {
+  const sent=[], rows=[{id:'legal1',title:'Public Sample One',channel:'Sample Channel',thumbnail:'https://i.ytimg.com/vi/legal1/hqdefault.jpg'}];
+  await handleMessages(makeSock(sent),[{key:{remoteJid:'6280000000000@s.whatsapp.net'},message:{conversation:'.ytmch public sample'}}],{mediaServices:{youtubeSearch:async(query,limit)=>{assert.equal(query,'public sample');assert.equal(limit,19);return rows;},createYouTubeContactSheet:async input=>{assert.equal(input.length,1);return Buffer.from('safe collage');}}});
+  assert.ok(sent.some(x=>x[1].image));assert.ok(sent.some(x=>/Public Sample One/.test(x[1].text||'')));assert.ok(sent.some(x=>/youtube.com\/watch\?v=legal1/.test(x[1].text||'')));
+  sent.length=0;await handleMessages(makeSock(sent),[{key:{remoteJid:'6280000000000@s.whatsapp.net'},message:{conversation:'.ytscan public sample'}}]);
+  assert.match(sent.at(-1)[1].text,/command tidak dikenal/i);
+});
