@@ -237,8 +237,10 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
     if (name === 'aim' || name === 'aic') return reply(message.chat.id, 'Agent ini hanya memakai tiga provider owner: v1 Gemini, v2 Groq, v3 OpenRouter. Gunakan /ai.', message, sendMessage);
   }
 
-  const asksWhatsAppPairing = /\b(?:whatsapp|wa)\b/i.test(sourceText) && /\b(?:pair(?:ing)?|kode|code|pantau|monitor|generate|tarik|kirim|tautkan|linked devices|perangkat tertaut)\b/i.test(sourceText);
-  if (!command && asksWhatsAppPairing) return reply(message.chat.id, 'Aku tidak bisa memantau sesi WA atau menarik/mengirim kode pairing dari chat. Pairing harus dimulai oleh proses WhatsApp server yang dikonfigurasi owner; kalau kode berhasil dibuat, bukanya sendiri lewat tombol pairing di dashboard web HTTPS owner (berlaku sekitar 1 menit). Jangan kirim nomor/kode di Telegram. Detail: /wa-pairing.', message, sendMessage);
+  const mentionsWhatsApp = /\b(?:whatsapp|wa)\b/i.test(sourceText);
+  const includesPhoneLikeNumber = /\+?\d[\d\s().-]{7,}\d/.test(sourceText);
+  const asksWhatsAppPairing = mentionsWhatsApp && (includesPhoneLikeNumber || /\b(?:pair(?:ing)?|kode|code|pantau|monitor|generate|tarik|kirim|tautkan|linked devices|perangkat tertaut)\b/i.test(sourceText));
+  if (!command && asksWhatsAppPairing) return reply(message.chat.id, 'Aku tidak bisa memantau sesi WA atau menarik/mengirim kode pairing dari chat. Jangan kirim nomor, QR, atau kode ke Telegram. Pairing harus dimulai oleh proses WhatsApp server yang dikonfigurasi owner; kalau kode berhasil dibuat, bukanya sendiri lewat tombol pairing di dashboard web HTTPS owner (berlaku sekitar 1 menit). Detail: /wa-pairing.', message, sendMessage);
 
   let safeUpdate = update;
   if (command && (/^usekey-(?:v[1-3]|[1-3])-\d+$/.test(command.name) || /^useprovider-v[1-3]$/.test(command.name))) {

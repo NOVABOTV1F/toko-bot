@@ -162,5 +162,8 @@ test('WhatsApp pairing replies never claim to monitor or deliver codes and never
   assert.doesNotMatch(direct.answer, /\b\d{6,}\b/);
   const freeText = await handlePrivateTelegramUpdate(update('Tolong pantau pairing WhatsApp lalu kirim code-nya'), { env, coreHandler: () => { core++; } });
   assert.match(freeText.answer, /tidak bisa memantau sesi WA/i);
+  const phoneRequest = await handlePrivateTelegramUpdate(update('Aku mau tes bot WA +62 831 2345 6789'), { env, coreHandler: () => { core++; } });
+  assert.match(phoneRequest.answer, /jangan kirim nomor/i);
+  assert.doesNotMatch(phoneRequest.answer, /831|2345|6789/);
   assert.equal(core, 0);
 });
