@@ -3,6 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveEnvFile } from './env-path.js';
 
+// Pterodactyl's SERVER_PORT is the assigned allocation, so it takes precedence
+// over stale PORT values. Other hosts continue using PORT normally.
+if (String(process.env.SERVER_PORT || '').trim()) {
+  process.env.PORT = String(process.env.SERVER_PORT).trim();
+}
+
 const loaded = dotenv.config({ path: resolveEnvFile() });
 // A missing file is valid on hosts that inject variables through their private environment panel.
 if (loaded.error && loaded.error.code !== 'ENOENT') throw loaded.error;

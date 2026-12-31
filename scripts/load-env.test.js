@@ -30,3 +30,29 @@ test('dotenv loads the selected file without overriding panel-provided values', 
   assert.equal(result.panel, 'from-panel');
   assert.ok(result.path.split(path.delimiter).includes(path.join(projectRoot, 'tools', 'bin')));
 });
+
+
+test('Pterodactyl SERVER_PORT allocation overrides stale PORT and env-file values', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lina-panel-port-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'linadigital.env');
+  await fs.writeFile(file, 'PORT=3000\n');
+  const loader = new URL('./load-env.js', import.meta.url).href;
+  const code = `await import(${JSON.stringify(loader)}); console.log(process.env.PORT || '')`;
+  const panelEnv = { ...process.env, ENV_FILE: file, SERVER_PORT: '28131' };
+  delete panelEnv.PORT;
+  const panelOnly = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: panelEnv });
+  assert.equal(panelOnly.status, 0, panelOnly.stderr);
+  assert.equal(panelOnly.stdout.trim(), '28131');
+
+  const explicitEnv = { ...panelEnv, PORT: '3001' };
+  const explicit = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: explicitEnv });
+  assert.equal(explicit.status, 0, explicit.stderr);
+  assert.equal(explicit.stdout.trim(), '28131');
+
+  const otherHostEnv = { ...process.env, ENV_FILE: file, PORT: '3001' };
+  delete otherHostEnv.SERVER_PORT;
+  const otherHost = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8', env: otherHostEnv });
+  assert.equal(otherHost.status, 0, otherHost.stderr);
+  assert.equal(otherHost.stdout.trim(), '3001');
+});
