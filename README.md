@@ -61,6 +61,7 @@ Untuk menjalankan toko pelanggan di Pterodactyl, isi `TELEGRAM_STORE_BOT_TOKEN` 
 ## Bot toko pelanggan Telegram
 
 `@NILADIGITAL_bot` memiliki menu profil/saldo, beli Telegram/WA, transfer saldo, VIP, bantuan, Bot Saya, deposit, dan redeem code. Flow pembelian memeriksa stok dan harga per durasi, menghasilkan Order ID, dan meminta verifikasi manual. Paket Free selalu Rp0 dan menunggu persetujuan owner. Metode bayar tidak diaktifkan sampai nomor tujuan dikonfigurasi; pembayaran tidak terdeteksi otomatis. Harga, stok, terms VIP, dan nomor DANA/GoPay belum diberikan, jadi field env masih kosong dan paket berbayar tertutup. `SUPPORT_PHONE` hanya nomor support.
+Menu `/start` bot toko dan menu WA mengambil ilustrasi anime acak dari Wikimedia Commons, hanya dari lisensi CC0, domain publik, atau CC BY; kredit pencipta/lisensi/halaman sumber ikut dikirim. Hasil di-cache sementara 10 menit, tanpa API key; bila sumber gagal, Telegram memakai gambar lokal yang sudah ada dan WA tetap mengirim menu teks. Ini bukan scraping Google Images.
 
 Data toko Telegram disimpan terpisah di `data/telegram-store.json` (volume persisten diperlukan); website memakai backend state tersendiri. Keduanya belum disatukan ke database bersama. Bot tidak menerima token bot pelanggan di chat dan belum melakukan provisioning/deployment otomatis. Lihat [`telegram/README.md`](telegram/README.md) untuk konfigurasi harga, stok, pembayaran manual, dan jalur setup.
 
