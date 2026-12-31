@@ -1,6 +1,16 @@
 import { aiKeySpec, listAIKeySlots } from '../bot/src/private-keys.js';
 import { handleTelegramUpdate, sendTelegramMedia, sendTelegramMessage } from './agent.js';
 import { adminStoreLists, moneyIDR, reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, storeOrderInfo } from './store-state.js';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { listWhatsAppMediaUsers, setWhatsAppMediaUserStatus } from '../bot/src/whatsapp-registration.js';
+import { applyCodeProposal, getOwnerCodeAudit, listEditableProjectFiles, proposeCodeChange, readCodeFile, requestCodeRollback, rollbackCodeChange, showCodeProposal } from './owner-code-agent.js';
+import { getCustomerAISettings, updateCustomerAISettings } from '../bot/src/customer-ai-policy.js';
+
+const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const pendingWhatsAppAccess = new Map();
+const pendingCodeRollback = new Map();
 
 function commandParts(text) {
   const match = String(text || '').trim().match(/^[./]([a-zA-Z0-9_+.-]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
@@ -63,7 +73,7 @@ async function reply(chatId, text, message, sendMessage) {
  * Key values are never accepted in chat; this wrapper only gives secure env names.
  */
 export async function handlePrivateTelegramUpdate(update, options = {}) {
-  const { env = process.env, sendMessage, sendMedia, fetchImpl = fetch, now, coreHandler = handleTelegramUpdate } = options;
+  const { env = process.env, sendMessage, sendMedia, fetchImpl = fetch, now, coreHandler = handleTelegramUpdate, registrationRoot = PROJECT_ROOT, ownerCodeRoot = PROJECT_ROOT, customerAIPolicyRoot = PROJECT_ROOT } = options;
   const message = update?.message;
   if (!message?.chat || message.chat.type !== 'private') return { ignored: true };
   const ownerId = String(env.OWNER_CHAT_ID || '');
@@ -73,8 +83,126 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
   const command = commandParts(sourceText);
   if (command) {
     const { name, args } = command;
+    if (name === 'status') {
+      const candidatePort = Number(env.PORT || env.SERVER_PORT || 3000);
+      let webStatus = 'tidak terjangkau';
+      if (Number.isInteger(candidatePort) && candidatePort >= 1 && candidatePort <= 65535) {
+        try {
+          const response = await fetchImpl(`http://127.0.0.1:${candidatePort}/api/health`, { signal: AbortSignal.timeout(1500) });
+          const data = await response.json().catch(() => ({}));
+          webStatus = response.ok && data.ok === true ? 'terjangkau' : `HTTP ${response.status}`;
+        } catch { webStatus = 'tidak terjangkau'; }
+      } else webStatus = 'PORT tidak valid';
+      const memoryMB = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
+      const uptimeMin = Math.floor(process.uptime() / 60);
+      let freeDisk = 'tidak tersedia';
+      try {
+        const disk = await fs.statfs(PROJECT_ROOT);
+        freeDisk = `${(Number(disk.bavail) * Number(disk.bsize) / 1024 / 1024).toFixed(0)} MB`;
+      } catch {}
+      return reply(message.chat.id, `Status lokal owner-agent:\nWeb API: ${webStatus} (PORT ${Number.isInteger(candidatePort) ? candidatePort : 'invalid'})\nNode: ${process.versions.node} · uptime proses agent: ${uptimeMin} menit\nRAM proses agent: ${memoryMB} MB · ruang disk tersedia: ${freeDisk}\nIni tidak menguji Telegram polling, WhatsApp, AI, atau pengiriman media.`, message, sendMessage);
+    }
+    if (name === 'customer-ai') {
+      try {
+        if (!args) {
+          const settings = await getCustomerAISettings({ env, root: customerAIPolicyRoot });
+          return reply(message.chat.id, `Pengaturan AI pelanggan: ${settings.enabled ? 'aktif' : 'nonaktif'} · ${settings.dailyLimit} permintaan per user per hari (maksimal 20).\nGunakan /customer-ai on, /customer-ai off, atau /customer-ai limit <1–20>. Limit berlaku di bot WhatsApp; permintaan disimpan dengan ID samaran, bukan nomor telepon.`, message, sendMessage);
+        }
+        const [action, value] = args.toLowerCase().split(/\s+/, 2);
+        let settings;
+        if (action === 'on' && !value) settings = await updateCustomerAISettings({ enabled: true }, { env, root: customerAIPolicyRoot });
+        else if (action === 'off' && !value) settings = await updateCustomerAISettings({ enabled: false }, { env, root: customerAIPolicyRoot });
+        else if (action === 'limit' && value) settings = await updateCustomerAISettings({ dailyLimit: Number(value) }, { env, root: customerAIPolicyRoot });
+        else return reply(message.chat.id, 'Format: /customer-ai, /customer-ai on, /customer-ai off, atau /customer-ai limit <1–20>.', message, sendMessage);
+        return reply(message.chat.id, `Pengaturan pelanggan tersimpan: ${settings.enabled ? 'aktif' : 'nonaktif'} · ${settings.dailyLimit} permintaan per user per hari.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, `Pengaturan AI pelanggan tidak berubah: ${error.message || 'gagal menyimpan.'}`, message, sendMessage); }
+    }
+    if (name === 'code-help') return reply(message.chat.id, 'Code-agent owner-only: /code-files, /code-read <path>, /code-fix <path> <bug/perubahan>, /code-show <ID>, /code-apply <ID>, /code-rollback <backupID> lalu /code-confirm-rollback <backupID>, /code-audit. Source aman yang dibaca /code-fix dikirim ke AI owner setelah pola rahasia disamarkan. Patch satu file source pada satu waktu, hanya project root, backup otomatis, test otomatis, rollback jika test gagal. Test file, env/secret, package/dependency, database/media/auth tidak bisa diedit. Tidak ada shell bebas, deploy, commit, push, atau restart otomatis.', message, sendMessage);
+    if (name === 'code-files') {
+      try { const files = await listEditableProjectFiles({ root: ownerCodeRoot }); return reply(message.chat.id, `Source yang bisa dipilih (${files.length} terdaftar):\n${files.join('\n')}\n\nTest file boleh dibaca, tidak bisa diedit.`, message, sendMessage); }
+      catch { return reply(message.chat.id, 'Daftar source tidak tersedia.', message, sendMessage); }
+    }
+    if (name === 'code-read') {
+      if (!args) return reply(message.chat.id, 'Format: /code-read <path relatif, contoh telegram/agent.js>.', message, sendMessage);
+      try { const file = await readCodeFile(args, { root: ownerCodeRoot }); return reply(message.chat.id, `Source ${file.path}${file.truncated ? ' (dipotong)' : ''}:\n\`\`\`js\n${file.content}\n\`\`\``, message, sendMessage); }
+      catch (error) { return reply(message.chat.id, error.message || 'File tidak dapat dibaca.', message, sendMessage); }
+    }
+    if (name === 'code-fix') {
+      const match = args.match(/^(\S+)\s+([\s\S]+)$/);
+      if (!match) return reply(message.chat.id, 'Format: /code-fix <path> <jelaskan bug/perubahan>. AI hanya menyiapkan patch, belum mengubah file.', message, sendMessage);
+      try { const proposal = await proposeCodeChange(match[1], match[2], { root: ownerCodeRoot, env }); return reply(message.chat.id, `Proposal ${proposal.id} siap untuk ${proposal.path} (${proposal.oldLines} baris lama → ${proposal.newLines} baris baru). File belum diubah. Periksa dulu dengan /code-show ${proposal.id}; terapkan hanya dengan /code-apply ${proposal.id} dalam 30 menit.`, message, sendMessage); }
+      catch (error) { return reply(message.chat.id, `Proposal tidak dibuat: ${error.message || 'AI tidak menghasilkan patch aman.'}`, message, sendMessage); }
+    }
+    if (name === 'code-show') {
+      try { const proposal = await showCodeProposal(args, { root: ownerCodeRoot }); return reply(message.chat.id, `Proposal ${proposal.id} · ${proposal.path} · belum diterapkan:\n\`\`\`diff\n${proposal.diff}\n\`\`\`\nJika perubahan benar, kirim /code-apply ${proposal.id}.`, message, sendMessage); }
+      catch (error) { return reply(message.chat.id, error.message || 'Proposal tidak tersedia.', message, sendMessage); }
+    }
+    if (name === 'code-apply') {
+      try {
+        const result = await applyCodeProposal(args, { root: ownerCodeRoot });
+        if (result.applied) return reply(message.chat.id, `Perubahan ${result.path} diterapkan; ${result.test.summary} Backup ${result.backupId}. Source tersimpan di disk saja, proses bot belum direstart/deploy. Periksa hasil, lalu restart manual dari panel bila memang disetujui.`, message, sendMessage);
+        return reply(message.chat.id, `Test gagal; perubahan ${result.path} otomatis di-rollback. ${result.test.summary} Backup ${result.backupId} tetap disimpan.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, `Tidak ada perubahan diterapkan: ${error.message || 'gagal.'}`, message, sendMessage); }
+    }
+    if (name === 'code-rollback') {
+      try {
+        const backup = await requestCodeRollback(args, { root: ownerCodeRoot });
+        pendingCodeRollback.set(ownerId, { backupId: backup.backupId, expiresAt: Date.now() + 120000 });
+        return reply(message.chat.id, `Akan mengembalikan ${backup.path} ke backup ${backup.backupId}; backup kondisi sekarang juga akan disimpan dan test dijalankan. Untuk menyetujui dalam 2 menit, kirim /code-confirm-rollback ${backup.backupId}.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, error.message || 'Rollback tidak disiapkan.', message, sendMessage); }
+    }
+    if (name === 'code-confirm-rollback') {
+      const backupId = args.split(/\s+/)[0] || '';
+      const pending = pendingCodeRollback.get(ownerId);
+      if (!pending || pending.expiresAt < Date.now() || pending.backupId !== backupId.toLowerCase()) {
+        pendingCodeRollback.delete(ownerId);
+        return reply(message.chat.id, 'Konfirmasi rollback tidak cocok atau kedaluwarsa. Mulai lagi dengan /code-rollback <backupID>.', message, sendMessage);
+      }
+      pendingCodeRollback.delete(ownerId);
+      try {
+        const result = await rollbackCodeChange(backupId, { root: ownerCodeRoot });
+        return reply(message.chat.id, result.rolledBack ? `Rollback ${result.path} lulus test. Kondisi sebelumnya tetap punya backup ${result.replacementBackupId}. Proses aktif tidak direstart. ${result.test.summary}` : `Rollback dibatalkan otomatis karena test gagal; perubahan sebelum rollback dipulihkan. ${result.test.summary}`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, `Rollback tidak dilakukan: ${error.message || 'gagal.'}`, message, sendMessage); }
+    }
+    if (name === 'code-audit') {
+      try { const rows = await getOwnerCodeAudit({ root: ownerCodeRoot, limit: 20 }); const lines = rows.map(row => `${row.at} · ${row.action} · ${row.path || '-'}${row.backupId ? ` · backup ${row.backupId}` : ''}${row.test ? ` · test ${row.test}` : ''}`); return reply(message.chat.id, `Audit code-agent (maks. 20):\n${lines.length ? lines.join('\n') : 'Belum ada perubahan.'}`, message, sendMessage); }
+      catch { return reply(message.chat.id, 'Audit code-agent tidak dapat dibaca; tindakan code diblokir jika audit rusak.', message, sendMessage); }
+    }
+    if (name === 'wa-users' || name === 'wa-audit') {
+      try {
+        const registry = await listWhatsAppMediaUsers({ root: registrationRoot, limit: 40 });
+        const rows = name === 'wa-users' ? registry.users.map(user => `${user.id} · ${user.status} · ${user.registeredAt}`) : registry.audit.map(row => `${row.action} · ${row.userId} · ${row.createdAt}`);
+        const title = name === 'wa-users' ? 'Pengguna WhatsApp media (ID samaran, tanpa nomor):' : 'Audit akses WhatsApp media (tidak termasuk log aplikasi/server):';
+        return reply(message.chat.id, `${title}\n${rows.length ? rows.join('\n') : 'Belum ada catatan.'}`, message, sendMessage);
+      } catch { return reply(message.chat.id, 'Data akses WhatsApp belum dapat dibaca; tidak ada nomor yang ditampilkan.', message, sendMessage); }
+    }
+    if (name === 'wa-revoke' || name === 'wa-restore') {
+      const id = args.split(/\s+/)[0] || '';
+      if (!id) return reply(message.chat.id, `Format: /${name} <ID dari /wa-users>`, message, sendMessage);
+      try {
+        const registry = await listWhatsAppMediaUsers({ root: registrationRoot, limit: 100 });
+        const user = registry.users.find(row => row.id === id.toLowerCase());
+        if (!user) return reply(message.chat.id, 'ID tidak ditemukan di /wa-users.', message, sendMessage);
+        const action = name === 'wa-revoke' ? 'revoked' : 'active';
+        pendingWhatsAppAccess.set(ownerId, { id: user.id, status: action, expiresAt: Date.now() + 120000 });
+        return reply(message.chat.id, `Konfirmasi ${action === 'revoked' ? 'pencabutan' : 'pemulihan'} akses media untuk ID ${user.id}: kirim /wa-confirm ${user.id} dalam 2 menit. Tidak ada nomor telepon yang ditampilkan.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, error.message || 'Tindakan tidak dapat disiapkan.', message, sendMessage); }
+    }
+    if (name === 'wa-confirm') {
+      const id = args.split(/\s+/)[0] || '';
+      const pending = pendingWhatsAppAccess.get(ownerId);
+      if (!pending || pending.expiresAt < Date.now() || id.toLowerCase() !== pending.id) {
+        pendingWhatsAppAccess.delete(ownerId);
+        return reply(message.chat.id, 'Konfirmasi tidak cocok atau sudah kedaluwarsa. Mulai lagi dengan /wa-revoke atau /wa-restore.', message, sendMessage);
+      }
+      try {
+        const result = await setWhatsAppMediaUserStatus(pending.id, pending.status, ownerId, { env, root: registrationRoot, ...(now ? { now: now().toISOString() } : {}) });
+        pendingWhatsAppAccess.delete(ownerId);
+        return reply(message.chat.id, `${result.changed ? 'Selesai' : 'Tidak ada perubahan'}: akses media ID ${result.id} sekarang ${result.status}.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, error.message || 'Perubahan akses gagal.', message, sendMessage); }
+    }
     if (name.startsWith('store-')) { const handled = await storeAdminCommand(command, message, {env,sendMessage,fetchImpl}); if (handled) return handled; }
-    if (name === 'menu' || name === 'help' || name === 'start') return reply(message.chat.id, `TOKO DIGITAL LINA · AGENT OWNER PRIVAT\nAI: /ai\nOwner: /o, /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto\nPemetaan: v1 Gemini, v2 Groq, v3 OpenRouter\nMedia: /play, /mp3, /tt, /hd, /hdv, /sa, /brat, /bratpjg, /genefoto\nPencarian: /search, /ytscan, /ytmusicsearch\nUtilitas: /ping, /infocuaca, /artikan, /kamus, /math\n\nAgent hanya membalas DM owner. Toko: /store-orders, /store-deposits, /store-transfers, /store-proof, /store-approve-order, /store-activate-order, /store-reject-order, /store-approve-deposit, /store-reject-deposit, /store-approve-transfer, /store-reject-transfer. Key diisi hanya melalui Environment panel/linadigital.env privat; jangan kirim secret lewat chat.`, message, sendMessage);
+    if (name === 'menu' || name === 'help' || name === 'start') return reply(message.chat.id, `TOKO DIGITAL LINA · AGENT OWNER PRIVAT\nAI: /ai\nOwner: /o, /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto\nPemetaan: v1 Gemini, v2 Groq, v3 OpenRouter\nMedia: /play, /mp3, /tt, /hd, /hdv, /sa, /brat, /bratpjg, /genefoto\nPencarian: /search, /ytscan, /ytmusicsearch\nUtilitas: /ping, /infocuaca, /artikan, /kamus, /math\n\nAgent hanya membalas DM owner. Status: /status. Akses media WA: /wa-users, /wa-audit, /wa-revoke, /wa-restore, lalu /wa-confirm <ID>. Code-agent owner-only: /code-help, /code-files, /code-read, /code-fix, /code-show, /code-apply, /code-rollback + /code-confirm-rollback, /code-audit. AI pelanggan: /customer-ai, /customer-ai on/off, /customer-ai limit <1–20>.\nToko: /store-orders, /store-deposits, /store-transfers, /store-proof, /store-approve-order, /store-activate-order, /store-reject-order, /store-approve-deposit, /store-reject-deposit, /store-approve-transfer, /store-reject-transfer. Key diisi hanya melalui Environment panel/linadigital.env privat; jangan kirim secret lewat chat.`, message, sendMessage);
     if (name === 'keys' || (name === 'list' && args.toLowerCase() === 'key')) return reply(message.chat.id, ownerKeysText(env), message, sendMessage);
     if (['o', 'aw', 'owner', 'menu_owner', 'menuowner'].includes(name)) return reply(message.chat.id, `PANEL OWNER · ${env.BOT_NAME || 'Toko Digital Lina'}\nAgent ini privat untuk OWNER_CHAT_ID=${ownerId}.\n${ownerKeysText(env)}\n\nPerintah: /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto.`, message, sendMessage);
     const add = name.match(/^(?:addkey|newkey)-(v[1-3]|[1-3])-(\d+)$/);
