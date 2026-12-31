@@ -3,6 +3,7 @@ import { askAI, selectedAIProvider } from '../bot/src/ai.js';
 import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramResearch, saveTelegramResearch, setTelegramGroup, setTelegramMemory } from './state.js';
 import { getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
 import { validSource } from '../bot/src/naze-api.js';
+import { downloadQueueOptions, runDownloadFlow } from '../bot/src/download-flow.js';
 
 const MAX_REPLY = 4000;
 const MAX_PAGE = 1_000_000;
@@ -108,6 +109,13 @@ function downloadErrorReason(error) {
     .replace(/\b([A-Z0-9_]*(?:TOKEN|API[_-]?KEY|PASSWORD|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\s,;]+/gi, '$1=[disamarkan]')
     .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
+function cleanReason(error) {
+  return String(error?.message || error || 'gagal')
+    .replace(/https?:\/\/\S+/gi, '[tautan disamarkan]')
+    .replace(/\b\d{8,10}:[A-Za-z0-9_-]{25,}\b/g, '[token disamarkan]')
+    .replace(/\b([A-Z0-9_]*(?:TOKEN|API[_-]?KEY|PASSWORD|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\s,;]+/gi, '$1=[disamarkan]')
+    .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
 async function downloadWithFallback(primary, fallback, kind) {
   try { return await primary(); }
   catch (primaryError) {
@@ -192,23 +200,41 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   if (name === 'play' || name === 'mp3' || name === 'tt') {
     if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
     try { validSource(arg); } catch (error) { return respond(error?.message || 'Tautan sumber tidak didukung.'); }
+    const isOwnerRequest = String(userId || chatId) === String(env.OWNER_CHAT_ID || '');
+    const wantVideo = name === 'play';
+    const wantLyrics = name === 'play';
+    const queueMeta = downloadQueueOptions({ label: name, owner: isOwnerRequest, notify: text => sendMessage(chatId, text, { replyTo }) });
+    const limits = getResourceLimits();
     try {
-      return await withResourceJob(async()=>{
-      await sendMessage(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Hasil dikirim saat file siap; tanpa progress palsu.', { replyTo });
-      const mod = mediaServices || await getExternalModules();
-      const music = mediaServices || await import('../bot/src/music.js');
-      const meta = await music.getSourceMetadata(arg,{fetchImpl});
-      const failures = [];
-      if (name !== 'mp3') {
-        try { const video = await downloadWithFallback(() => mod.downloadNazeVideo(arg), () => mod.downloadLocalVideo(arg), 'Unduhan video'); await sendFile(sendMedia, chatId, 'sendVideo', video.buffer, 'video.mp4', video.mime || 'video/mp4', `${meta.title||'Video hasil unduh'}${meta.artist?` · ${meta.artist}`:''}. Pastikan kamu berhak menyimpan dan membagikannya.`, replyTo); }
-        catch (error) { failures.push({ reason: error }); }
-      }
-      try { const audio = await downloadWithFallback(() => mod.downloadNazeMp3(arg), () => mod.downloadLocalMp3(arg), 'Unduhan audio'); await sendFile(sendMedia, chatId, 'sendAudio', audio.buffer, 'audio.mp3', audio.mime || 'audio/mpeg', `${meta.title||'Audio'}${meta.artist?` · ${meta.artist}`:''} · MP3 128 kbps.`, replyTo); }
-      catch (error) { failures.push({ reason: error }); }
-      if (name === 'play') { const timed = await music.getTimedLyrics(arg,{fetchImpl}); if (timed.lrc) await sendFile(sendMedia,chatId,'sendDocument',Buffer.from(timed.lrc,'utf8'),`${timed.title||'lyrics'}.lrc`,'text/plain','Lirik bertimestamp.',replyTo); else await respond('Lirik bertimestamp: no lirik.'); }
-      return failures.length ? `Selesai sebagian. ${failures.length} file gagal diunduh. ${failures.map(x=>x.reason?.message||'coba lagi').join(' ')}` : `Selesai, media terkirim.`;
-      },'telegram-download',mediaQueueOptions('download'));
-    } catch (error) { return respond(error.message || 'Unduhan gagal.'); }
+      return await withResourceJob(async () => {
+        await sendMessage(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Urutan kirim: MP4 → MP3 → lirik. Tanpa klaim palsu dan tanpa progress bohong.', { replyTo });
+        const mod = mediaServices || await getExternalModules();
+        const music = await import('../bot/src/music.js');
+        const services = { ...mod, getTimedLyrics: (url, opts) => music.getTimedLyrics(url, opts), fetchImpl };
+        const summary = await runDownloadFlow({
+          source: arg,
+          video: wantVideo,
+          audio: true,
+          lyrics: wantLyrics,
+          services,
+          limits,
+          owner: isOwnerRequest,
+          notify: text => sendMessage(chatId, text, { replyTo }),
+          notifyOwner: isOwnerRequest ? null : (text => sendMessage(String(env.OWNER_CHAT_ID), text).catch(() => {})),
+          sendVideo: file => sendFile(sendMedia, chatId, 'sendVideo', file.buffer, 'video.mp4', file.mime || 'video/mp4', `${file.title || 'Video'}\n${file.sendLimitNotice || ''}`.slice(0, 900), replyTo),
+          sendAudio: file => sendFile(sendMedia, chatId, 'sendAudio', file.buffer, 'audio.mp3', file.mime || 'audio/mpeg', `${file.title || 'Audio'}\n${file.sendLimitNotice || ''}`.slice(0, 900), replyTo),
+          sendLyrics: timed => sendFile(sendMedia, chatId, 'sendDocument', Buffer.from(timed.lrc, 'utf8'), `${timed.title || 'lirik'}.lrc`, 'text/plain', 'Lirik bertimestamp (.lrc).', replyTo),
+        });
+        const ok = [summary.video?.ok && 'MP4', summary.audio?.ok && 'MP3', summary.lyrics?.ok && 'lirik'].filter(Boolean);
+        const reasons = [];
+        if (wantVideo && summary.video && !summary.video.ok) reasons.push(`MP4 - Layanan online: ${cleanReason(summary.video.raw?.primaryError)}; downloader lokal: ${cleanReason(summary.video.raw?.fallbackError)}`);
+        if (summary.audio && !summary.audio.ok) reasons.push(`MP3 - Layanan online: ${cleanReason(summary.audio.raw?.primaryError)}; downloader lokal: ${cleanReason(summary.audio.raw?.fallbackError)}`);
+        if (ok.length) return `Selesai, media terkirim: ${ok.join(', ')}.${reasons.length ? `
+Masih gagal: ${reasons.join(' | ')}` : ''}`;
+        return `Tidak ada file yang berhasil dikirim (tanpa klaim palsu).
+${reasons.join('\n')}`;
+      }, 'telegram-download', { ...queueMeta, onQueued: queueMeta.onQueued });
+    } catch (error) { return respond(downloadErrorReason(error) === 'gagal' ? 'Unduhan gagal.' : `Unduhan gagal: ${downloadErrorReason(error)}`); }
   }
   if (name === 'artikan' || name === 'translate') {
     if (!arg) return respond('Format: /artikan <teks>.');

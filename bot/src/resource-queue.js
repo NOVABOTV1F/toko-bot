@@ -17,20 +17,34 @@ async function reserveInCallOrder(reserve) {
 }
 const enabled = (value) => /^(1|true|yes|on)$/i.test(String(value || ''));
 
+/**
+ * Batas resource server Tokopetro (RAM 1 GB, CPU 120%, disk 4 GB).
+ * Semua nilai dibclamp agar env yang keliru tidak membuat worker membengkak.
+ */
 export function getResourceLimits(env = process.env) {
   const smokeTest = enabled(env.SMOKE_TEST_MODE);
   const number = (value, fallback, min, max) => {
     const parsed = Number(value);
     return Number.isInteger(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
   };
+  // Target file unduhan boleh sampai 200 MB, tetapi pengiriman Telegram tetap 50 MB.
+  const inputCeiling = smokeTest ? 8 : 200;
   return {
     smokeTest,
-    maxInputBytes: number(env.MEDIA_MAX_INPUT_MB, smokeTest ? 8 : 80, 1, smokeTest ? 8 : 80) * 1024 * 1024,
+    maxInputBytes: number(env.MEDIA_MAX_INPUT_MB, smokeTest ? 8 : 80, 1, inputCeiling) * 1024 * 1024,
     maxDurationSeconds: number(env.MEDIA_MAX_DURATION_SEC, smokeTest ? 5 : 10, 1, smokeTest ? 5 : 30),
-    // All disk-heavy media/download jobs share one slot, even outside smoke-test mode.
+    // Hanya satu job berat yang berjalan paralel di server 1 GB RAM.
     maxActiveJobs: 1,
-    maxQueuedJobs: number(env.RESOURCE_MAX_QUEUED_JOBS, 6, 1, 6),
+    maxQueuedJobs: number(env.RESOURCE_MAX_QUEUED_JOBS, 6, 1, 24),
     minFreeDiskBytes: number(env.MEDIA_MIN_FREE_DISK_MB, 180, 180, 2048) * 1024 * 1024,
+    // Batas durasi MP3 yang boleh diproses (menit), owner dapat mengubahnya.
+    maxAudioMinutes: number(env.MP3_MAX_DURATION_MIN, smokeTest ? 5 : 70, 1, 180),
+    // Target ukuran hasil unduhan (MB) dan batas kirim Telegram (MB).
+    maxDownloadMb: number(env.DOWNLOAD_MAX_MB, smokeTest ? 8 : 200, 1, inputCeiling),
+    maxDownloadBytes: number(env.DOWNLOAD_MAX_MB, smokeTest ? 8 : 200, 1, inputCeiling) * 1024 * 1024,
+    sendLimitMb: number(env.TELEGRAM_SEND_LIMIT_MB, 50, 1, 200),
+    // Job biasa tidak boleh kelaparan karena job kecil terus datang (ms).
+    starvationMs: number(env.RESOURCE_STARVATION_MS, 45_000, 5_000, 600_000),
   };
 }
 
@@ -79,7 +93,15 @@ async function acquireLock(token, lockDir) {
     return null;
   }
 }
-async function queueHead(waitingDir) {
+
+/**
+ * Urutan antrean:
+ * 1) job owner didahulukan (real-time),
+ * 2) lalu job dengan ukuran hasil terkecil bila metadata ukuran tersedia,
+ * 3) FIFO untuk ukuran sama / tidak diketahui.
+ * Job yang menunggu lebih dari `starvationMs` naik ke depan agar tidak kelaparan.
+ */
+async function queueRows(waitingDir) {
   const files = await fs.readdir(waitingDir).catch(() => []);
   const rows = [];
   for (const name of files) {
@@ -88,12 +110,37 @@ async function queueHead(waitingDir) {
     if (!data || !Number.isFinite(data.createdAt)) { await fs.unlink(file).catch(() => {}); continue; }
     const alive = await processAlive(Number(data.pid));
     if (!alive) { await fs.unlink(file).catch(() => {}); continue; }
-    rows.push({ name, sequence: Number.isSafeInteger(data.sequence) ? data.sequence : data.createdAt, createdAt: data.createdAt });
+    rows.push({
+      name,
+      file: path.join(waitingDir, name),
+      sequence: Number.isSafeInteger(data.sequence) ? data.sequence : data.createdAt,
+      createdAt: data.createdAt,
+      label: String(data.label || 'media').slice(0, 40),
+      owner: data.owner === true,
+      sizeBytes: Number.isFinite(data.sizeBytes) && data.sizeBytes > 0 ? data.sizeBytes : null,
+    });
   }
-  rows.sort((a, b) => a.sequence - b.sequence || a.name.localeCompare(b.name));
-  return rows;
+  return rows.sort(queueComparator(Date.now(), getResourceLimits().starvationMs));
 }
-async function reserveWaitingFile(waitingDir, maxQueuedJobs, token) {
+
+export function queueComparator(now = Date.now(), starvationMs = 45_000) {
+  return (a, b) => {
+    const starvedA = now - a.createdAt >= starvationMs;
+    const starvedB = now - b.createdAt >= starvationMs;
+    if (a.owner !== b.owner) return a.owner ? -1 : 1;
+    if (starvedA !== starvedB) return starvedA ? -1 : 1;
+    const sizeA = starvedA ? -1 : a.sizeBytes;
+    const sizeB = starvedB ? -1 : b.sizeBytes;
+    // -1 (size tidak diketahui) diperlakukan sama agar tetap FIFO, tetapi diketahui dulu.
+    if ((sizeA === null) !== (sizeB === null)) return sizeA === null ? 1 : -1;
+    if (sizeA !== sizeB) return (sizeA ?? 0) - (sizeB ?? 0);
+    return a.sequence - b.sequence || a.name.localeCompare(b.name);
+  };
+}
+
+async function queueHead(waitingDir) { return queueRows(waitingDir); }
+
+async function reserveWaitingFile(waitingDir, maxQueuedJobs, token, meta) {
   const guard = path.join(waitingDir, 'admission.lock'), deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
     let handle;
@@ -102,13 +149,21 @@ async function reserveWaitingFile(waitingDir, maxQueuedJobs, token) {
     try {
       await handle.writeFile(JSON.stringify({ token, pid: process.pid, createdAt: Date.now() }));
       const waiting = await queueHead(waitingDir);
-      if (waiting.length >= maxQueuedJobs) return null;
+      // Antrean yang masih ada ruang selalu menerima job; kapasitas hanya dibatasi saat penuh.
+      if (waiting.length >= maxQueuedJobs && !meta.owner) return null;
+      // Job owner tetap dibatasi keras (3x kapasitas) supaya tidak menumpuk tanpa batas.
+      if (waiting.length >= maxQueuedJobs * 3) return null;
       const sequenceFile = path.join(waitingDir, 'queue-sequence');
       const prior = await readJson(sequenceFile);
       const sequence = Number.isSafeInteger(prior?.sequence) && prior.sequence > 0 ? prior.sequence + 1 : 1;
       await fs.writeFile(sequenceFile, JSON.stringify({ sequence }), { mode: 0o600 });
       const file = path.join(waitingDir, `${String(sequence).padStart(16, '0')}-${token}.json`);
-      await fs.writeFile(file, JSON.stringify({ token, pid: process.pid, createdAt: Date.now(), sequence }), { flag: 'wx', mode: 0o600 });
+      await fs.writeFile(file, JSON.stringify({
+        token, pid: process.pid, createdAt: Date.now(), sequence,
+        label: String(meta.label || 'media').slice(0, 40),
+        owner: meta.owner === true,
+        sizeBytes: Number.isFinite(meta.sizeBytes) && meta.sizeBytes > 0 ? Math.round(meta.sizeBytes) : null,
+      }), { flag: 'wx', mode: 0o600 });
       return file;
     } finally {
       await handle.close().catch(() => {});
@@ -122,18 +177,47 @@ async function notifyQueued(onQueued, details) {
   try { await onQueued(details); } catch { /* Chat notification must not cancel the queued work. */ }
 }
 
-/** FIFO queue for all jobs that use temporary disk or heavy media resources. */
+/** Status antrean untuk perintah owner (/antrean): siapa aktif, siapa menunggu, urutan, dan ukuran. */
+export async function getQueueStatus(options = {}) {
+  const paths = queuePaths();
+  const limits = getResourceLimits(options.env || process.env);
+  const activeFile = path.join(paths.lockDir, '0.lock');
+  const active = await readJson(activeFile);
+  const waiting = await queueRows(paths.waitingDir);
+  let freeDiskBytes = null;
+  try { freeDiskBytes = await getFreeDiskBytes(); } catch {}
+  return {
+    limits,
+    active: active?.token ? { label: String(active.label || 'media'), pid: Number(active.pid) || null, since: Number(active.createdAt) || null } : null,
+    waiting: waiting.map((row, index) => ({
+      position: index + 1,
+      label: row.label,
+      owner: row.owner,
+      sizeBytes: row.sizeBytes,
+      waitedMs: Math.max(0, Date.now() - row.createdAt),
+    })),
+    freeDiskBytes,
+  };
+}
+
+/** Antrean job berat: satu worker aktif, penjadwalan owner-prioritas lalu ukuran terkecil. */
 export async function withResourceJob(task, label = 'media', options = {}) {
   if (typeof task !== 'function') throw new TypeError('Task resource harus berupa fungsi.');
-  const { maxQueuedJobs, minFreeDiskBytes } = getResourceLimits();
+  const { maxQueuedJobs, minFreeDiskBytes } = getResourceLimits(options.env || process.env);
   const paths = queuePaths();
   const token = randomUUID();
-  const waitingFile = await reserveInCallOrder(async () => { await ensureDirs(paths); return reserveWaitingFile(paths.waitingDir, maxQueuedJobs, token); });
-  if (!waitingFile) throw new Error(`Server sedang sibuk; antrean media penuh. Maksimal ${maxQueuedJobs} job menunggu. Coba lagi setelah ada yang selesai.`);
-  let lock = null, notified = false;
+  const meta = { label, owner: options.owner === true, sizeBytes: options.sizeBytes };
+  const waitingFile = await reserveInCallOrder(async () => {
+    await ensureDirs(paths);
+    return reserveWaitingFile(paths.waitingDir, maxQueuedJobs, token, meta);
+  });
+  if (!waitingFile) {
+    throw new Error(`Server sedang sibuk; antrean media penuh (maksimal ${maxQueuedJobs} job menunggu). Job belum dimulai, silakan kirim ulang setelah ada yang selesai.`);
+  }
+  let lock = null, notified = 0;
   const tellQueued = async (details) => {
-    if (notified) return;
-    notified = true;
+    if (details.position === notified) return;
+    notified = details.position;
     await notifyQueued(options.onQueued, details);
   };
   try {
@@ -143,8 +227,17 @@ export async function withResourceJob(task, label = 'media', options = {}) {
       if (index < 0) throw new Error('Antrean media terputus; kirim ulang permintaan.');
       const activeLock = path.join(paths.lockDir, '0.lock');
       const active = await fs.access(activeLock).then(() => true, () => false);
-      if (index > 0 || active) await tellQueued({ label, position: index + (active ? 2 : 1), reason: 'busy' });
-      if (index === 0 && !active) {
+      // Lock mati tapi file belum terhapus (proses crash): bersihkan agar tidak macet permanen.
+      if (active) {
+        const holder = await readJson(activeLock);
+        if (holder && !(await processAlive(Number(holder.pid)))) {
+          const stat = await fs.stat(activeLock).catch(() => null);
+          if (!stat || Date.now() - stat.mtimeMs > 60_000) await fs.unlink(activeLock).catch(() => {});
+        }
+      }
+      const busy = await fs.access(activeLock).then(() => true, () => false);
+      if (index > 0 || busy) await tellQueued({ label, position: index + (busy ? 2 : 1), reason: 'busy' });
+      if (index === 0 && !busy) {
         const freeBytes = await (options.diskFreeBytesProvider || getFreeDiskBytes)();
         if (freeBytes < minFreeDiskBytes) {
           await tellQueued({ label, position: 1, reason: 'disk', freeBytes, minFreeDiskBytes });
@@ -152,7 +245,10 @@ export async function withResourceJob(task, label = 'media', options = {}) {
           continue;
         }
         lock = await acquireLock(token, paths.lockDir);
-        if (lock) await fs.unlink(waitingFile).catch(() => {});
+        if (lock) {
+          await fs.writeFile(lock, JSON.stringify({ token, pid: process.pid, label: String(label).slice(0, 40), createdAt: Date.now() })).catch(() => {});
+          await fs.unlink(waitingFile).catch(() => {});
+        }
       }
       if (!lock) await sleep(125);
     }

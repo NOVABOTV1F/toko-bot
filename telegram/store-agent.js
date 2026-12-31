@@ -9,9 +9,13 @@ import {
   getStoreSupport, getStoreUptimeText, getStoreUser, getStoreOrders, moneyIDR,
   redeemStoreVoucher, setStoreFlow, touchStoreUser,
 } from './store-state.js';
+import { createTelegramPoller } from './polling-loop.js';
+import { registerPoller, unregisterPoller, startPollerStatusWriter } from './poller-registry.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const MAX_TEXT = 3800;
+let activeStorePoller = null;
+const safeStoreError = error => String(error?.message||'unknown').replace(/https?:\/\/\S+/gi,'[tautan]').replace(/\b\d{8,10}:[A-Za-z0-9_-]{25,}\b/g,'[token disamarkan]').replace(/\/bot[^/]+\//g,'/bot[redacted]/').slice(0,400);
 const ANIME_ART = ['store-anime-01.jpg','store-anime-02.jpg','store-anime-03.jpg'];
 const TIER_KEYS = Object.keys(STORE_TIERS);
 const durationText = (n) => `${n} hari`;
@@ -214,6 +218,27 @@ export async function handleStoreTelegramUpdate(update,{env=process.env,fetchImp
   await sendText(token,message.chat.id,'Ketik /start untuk membuka menu, atau /cancel untuk membatalkan langkah saat ini.',fetchImpl,mainMenuKeyboard());return{ignored:false};
 }
 export async function startStoreTelegramPolling({env=process.env,fetchImpl=fetch,logger=console,startedAt=Date.now()}={}){
- const token=env.TELEGRAM_STORE_BOT_TOKEN;if(!token)throw new Error('TELEGRAM_STORE_BOT_TOKEN wajib diisi.');let offset=0;
- while(true){try{const url=`https://api.telegram.org/bot${token}/getUpdates?timeout=50&allowed_updates=${encodeURIComponent(JSON.stringify(['message','callback_query']))}${offset?`&offset=${offset}`:''}`;const response=await fetchImpl(url,{signal:AbortSignal.timeout(65000)});const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok){if(response.status===429){const wait=Math.max(1,Number(data.parameters?.retry_after)||1);logger.warn?.(`[telegram-store] Telegram 429; menunggu ${wait} detik sesuai reset.`);await new Promise(resolve=>setTimeout(resolve,wait*1000));continue;}throw new Error(`getUpdates HTTP ${response.status}`);}for(const update of data.result||[]){offset=Math.max(offset,Number(update.update_id||0)+1);try{await handleStoreTelegramUpdate(update,{env,fetchImpl,startedAt,logger});}catch(error){logger.error?.(`[telegram-store] update gagal: ${error?.message||'unknown'}`);}}}catch(error){logger.error?.(`[telegram-store] polling gagal; coba lagi: ${error?.message||'unknown'}`);await new Promise(resolve=>setTimeout(resolve,3000));}}
+ const token=env.TELEGRAM_STORE_BOT_TOKEN;if(!token)throw new Error('TELEGRAM_STORE_BOT_TOKEN wajib diisi.');
+ const poller=createTelegramPoller({
+  name:'store',token,env,fetchImpl,logger,allowedUpdates:['message','callback_query'],
+  onUpdates:async update=>{
+   try{await handleStoreTelegramUpdate(update,{env,fetchImpl,startedAt,logger});}
+   catch(error){
+    if(update?.callback_query?.id)await answerCallback(token,update.callback_query.id,fetchImpl,'Pesan diproses ulang nanti');
+    const message=safeStoreError(error);
+    const chatId=update?.message?.chat?.id ?? update?.callback_query?.from?.id;
+    const ownerChat=String(env.OWNER_CHAT_ID||'').trim();
+    if(chatId&&String(chatId)!==ownerChat)await sendText(token,chatId,`Pesan tidak dapat diproses: ${message}.`,fetchImpl).catch(()=>{});
+    logger.error?.(`[telegram-store] update gagal: ${message}`);
+   }
+  },
+ });
+ activeStorePoller=poller;
+ registerPoller(poller);
+ const statusWriter=startPollerStatusWriter(poller,{env,logger});
+ try{await poller.start();}
+ finally{await statusWriter.stop().catch(()=>{});unregisterPoller('store');if(activeStorePoller===poller)activeStorePoller=null;}
+ return poller.getStats();
 }
+
+export function getStoreTelegramPoller(){return activeStorePoller;}

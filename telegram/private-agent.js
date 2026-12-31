@@ -7,10 +7,14 @@ import { fileURLToPath } from 'node:url';
 import { listWhatsAppMediaUsers, setWhatsAppMediaUserStatus } from '../bot/src/whatsapp-registration.js';
 import { applyCodeProposal, getOwnerCodeAudit, listEditableProjectFiles, proposeCodeChange, readCodeFile, requestCodeRollback, rollbackCodeChange, showCodeProposal } from './owner-code-agent.js';
 import { getCustomerAISettings, updateCustomerAISettings } from '../bot/src/customer-ai-policy.js';
+import { createTelegramPoller, pollingSettings } from './polling-loop.js';
+import { listPollerStats, pollerStatusDir, readPollerStatus } from './poller-registry.js';
+import { registerPoller, unregisterPoller, startPollerStatusWriter } from './poller-registry.js';
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pendingWhatsAppAccess = new Map();
 const pendingCodeRollback = new Map();
+let activeOwnerPoller = null;
 
 function commandParts(text) {
   const match = String(text || '').trim().match(/^[./]([a-zA-Z0-9_+.-]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
@@ -122,6 +126,52 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
         freeDisk = `${(Number(disk.bavail) * Number(disk.bsize) / 1024 / 1024).toFixed(0)} MB`;
       } catch {}
       return reply(message.chat.id, `Status lokal owner-agent:\nWeb API: ${webStatus} (PORT ${Number.isInteger(candidatePort) ? candidatePort : 'invalid'})\nNode: ${process.versions.node} · uptime proses agent: ${uptimeMin} menit\nRAM proses agent: ${memoryMB} MB · ruang disk tersedia: ${freeDisk}\nIni tidak menguji Telegram polling, WhatsApp, AI, atau pengiriman media.`, message, sendMessage);
+    }
+    if (['diagnosa-telegram', 'diag-telegram', 'telegram-diag'].includes(name)) {
+      const rows = await readPollerStatus({ env });
+      const local = listPollerStats();
+      const merged = new Map();
+      for (const row of [...rows, ...local]) merged.set(row.name, { ...(merged.get(row.name) || {}), ...row });
+      const lines = [...merged.values()].sort((a, b) => String(a.name).localeCompare(String(b.name))).map(row => {
+        const ago = row.lastSuccessAt ? Math.max(0, Math.round((Date.now() - Date.parse(row.lastSuccessAt)) / 1000)) : null;
+        return [
+          `• ${row.name === 'owner' ? 'bot owner' : 'bot toko'}${row.verifiedUsername ? ` @${row.verifiedUsername}` : ''}`,
+          row.running ? 'hidup' : 'tidak aktif',
+          `poll ok ${row.okPolls}`,
+          `update ${row.updateCount}`,
+          `gagal ${row.totalFailures}${row.consecutiveFailures ? ` (beruntun ${row.consecutiveFailures})` : ''}`,
+          row.lastErrorKind ? `error terakhir ${row.lastErrorKind}${row.lastErrorCode ? ` ${row.lastErrorCode}` : ''}${row.lastHttpStatus ? ` HTTP ${row.lastHttpStatus}` : ''}${row.lastTelegramErrorCode ? ` TG ${row.lastTelegramErrorCode}` : ''}` : 'error terakhir tidak ada',
+          ago === null ? 'belum pernah sukses' : `sukses ${ago}s lalu`,
+          row.shortPollMode ? 'mode short-poll aktif' : 'mode long-poll',
+        ].join(' · ');
+      });
+      const hints = [];
+      for (const row of merged.values()) {
+        if (row.lastErrorKind === 'dns') hints.push(`${row.name}: DNS gagal (ENOTFOUND/EAI_AGAIN). Set resolver di panel/container atau cek jaringan keluar, bukan token.`);
+        if (row.lastErrorKind === 'connect' || row.lastErrorKind === 'proxy') hints.push(`${row.name}: koneksi keluar ke api.telegram.org ditolak/proxy. Pastikan port keluar 443 terbuka.`);
+        if (row.lastErrorKind === 'tls') hints.push(`${row.name}: masalah sertifikat TLS. Jangan matikan verifikasi; perbaiki CA certificate di image server.`);
+        if (row.lastHttpStatus === 409) hints.push(`${row.name}: 409 Conflict = ada proses/poller lain memakai token yang sama. Hentikan duplikasi (restart penuh dari panel, cek TELEGRAM_MODE=webhook).`);
+        if (row.lastHttpStatus === 401 || row.lastTelegramErrorCode === 401) hints.push(`${row.name}: token ditolak Telegram. Ambil token baru dari @BotFather lalu isi ulang env tanpa mengirimnya ke chat.`);
+        if (row.lastErrorKind === 'abort') hints.push(`${row.name}: permintaan dipotong timeout lokal. Turunkan TELEGRAM_POLL_TIMEOUT_SEC (contoh 20) bila proxy memutus socket idle.`);
+      }
+      const memoryMB = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
+      const config = [
+        `TELEGRAM_OWNER_BOT_TOKEN: ${env.TELEGRAM_OWNER_BOT_TOKEN ? 'terisi (format ' + (/^\d+:[A-Za-z0-9_-]{30,}$/.test(env.TELEGRAM_OWNER_BOT_TOKEN) ? 'valid' : 'invalid') + ')' : 'kosong'}`,
+        `TELEGRAM_STORE_BOT_TOKEN: ${env.TELEGRAM_STORE_BOT_TOKEN ? 'terisi (format ' + (/^\d+:[A-Za-z0-9_-]{30,}$/.test(env.TELEGRAM_STORE_BOT_TOKEN) ? 'valid' : 'invalid') + ')' : 'kosong'}`,
+        `OWNER_CHAT_ID: ${/^-?\d{1,20}$/.test(String(env.OWNER_CHAT_ID || '')) ? 'numerik valid' : (env.OWNER_CHAT_ID ? 'bukan numerik' : 'kosong')}`,
+        `mode: owner=${env.TELEGRAM_MODE || 'polling'}, toko=${env.TELEGRAM_STORE_MODE || 'polling'}`,
+        `long-poll ${pollingSettings(env).timeoutSec}s, degradasi setelah ${pollingSettings(env).degradeAfterFailures} kegagalan, status file ${pollerStatusDir(env)}`,
+      ];
+      return reply(message.chat.id, [
+        'DIAGNOSA TELEGRAM (aman, tanpa token)',
+        lines.length ? lines.join('\n') : 'Belum ada status poller tersimpan. Jalankan `npm start` lalu kirim lagi perintah ini.',
+        '',
+        'Konfigurasi proses ini:',
+        config.join('\n'),
+        `RAM proses agent: ${memoryMB} MB`,
+        '',
+        hints.length ? `Kemungkinan penyebab:\n${[...new Set(hints)].join('\n')}` : 'Tidak ada pola kegagalan yang tercatat. Bila masih "fetch failed", jalankan: node scripts/telegram-network-check.js',
+      ].join('\n'), message, sendMessage);
     }
     if (name === 'customer-ai') {
       try {
@@ -257,31 +307,40 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
   return result;
 }
 
-export async function startPrivateTelegramPolling({ env = process.env, fetchImpl = fetch, logger = console } = {}) {
+export async function startPrivateTelegramPolling({ env = process.env, fetchImpl = fetch, logger = console, stopAfterMs = 0 } = {}) {
   const token = env.TELEGRAM_OWNER_BOT_TOKEN;
   if (!token || !env.OWNER_CHAT_ID) throw new Error('TELEGRAM_OWNER_BOT_TOKEN dan OWNER_CHAT_ID wajib diisi.');
-  let offset = 0;
-  while (true) {
-    try {
-      const url = `https://api.telegram.org/bot${token}/getUpdates?timeout=50&allowed_updates=${encodeURIComponent(JSON.stringify(['message']))}${offset ? `&offset=${offset}` : ''}`;
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(65000) });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.ok) throw new Error(`getUpdates HTTP ${response.status}`);
-      for (const update of data.result || []) {
-        offset = Math.max(offset, Number(update.update_id || 0) + 1);
-        try {
-          await handlePrivateTelegramUpdate(update, {
-            env, fetchImpl,
-            sendMessage: (id, text, opts) => sendTelegramMessage(token, id, text, fetchImpl, opts),
-            sendMedia: (id, file) => sendTelegramMedia(token, id, file, fetchImpl),
-          });
-        } catch (error) { logger.error?.(`[telegram] update gagal: ${error?.message || 'unknown'}`); }
-      }
-    } catch (error) {
-      logger.error?.(`[telegram] polling gagal; coba lagi: ${error?.message || 'unknown'}`);
-      await new Promise(resolve => setTimeout(resolve, 3000));
-    }
+  const poller = createTelegramPoller({
+    name: 'owner',
+    token,
+    env,
+    fetchImpl,
+    logger,
+    allowedUpdates: ['message'],
+    onUpdates: async update => {
+      await handlePrivateTelegramUpdate(update, {
+        env, fetchImpl,
+        sendMessage: (id, text, opts) => sendTelegramMessage(token, id, text, fetchImpl, opts),
+        sendMedia: (id, file) => sendTelegramMedia(token, id, file, fetchImpl),
+      });
+    },
+  });
+  activeOwnerPoller = poller;
+  registerPoller(poller);
+  const statusWriter = startPollerStatusWriter(poller, { env, logger });
+  if (stopAfterMs > 0) setTimeout(() => { poller.stop().catch(() => {}); }, stopAfterMs).unref?.();
+  try {
+    await poller.start();
+  } finally {
+    await statusWriter.stop().catch(() => {});
+    unregisterPoller('owner');
+    if (activeOwnerPoller === poller) activeOwnerPoller = null;
   }
+  return poller.getStats();
+}
+
+export function getPrivateTelegramPoller() {
+  return activeOwnerPoller;
 }
 
 export { sendTelegramMedia, sendTelegramMessage };
