@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fetchAnimeImage } from '../bot/src/anime-image.js';
 import {
   STORE_DURATIONS, STORE_PLANS, STORE_TIERS, adminStoreLists, attachStorePaymentProof, claimStoreDepositPayment,
   claimStoreOrderPayment, createStoreDeposit, createStoreOrder, createStoreTransfer,
@@ -47,12 +48,17 @@ async function sendText(token, chatId, text, fetchImpl, keyboard, replyTo) {
   if (replyTo) payload.reply_to_message_id = replyTo;
   return callApi(token,'sendMessage',payload,fetchImpl);
 }
-async function sendWelcomePhoto(token, chatId, text, fetchImpl, keyboard) {
-  const file = ANIME_ART[Math.floor(Math.random()*ANIME_ART.length)];
-  const encoded = (await fs.readFile(path.join(HERE,'..','public',`${file}.b64`),'utf8')).replace(/\s/g,'');
-  const buffer = Buffer.from(encoded,'base64');
+async function sendWelcomePhoto(token, chatId, text, fetchImpl, keyboard, animeImageFetcher=fetchAnimeImage) {
+  let image;
+  try { image = await animeImageFetcher(); }
+  catch {
+    const file = ANIME_ART[Math.floor(Math.random()*ANIME_ART.length)];
+    const encoded = (await fs.readFile(path.join(HERE,'..','public',`${file}.b64`),'utf8')).replace(/\s/g,'');
+    image = { buffer:Buffer.from(encoded,'base64'), mime:'image/jpeg', fileName:file };
+  }
+  const caption = `${String(text).slice(0,640)}${image.credit ? `\n\n${image.credit}` : ''}`.slice(0,1000);
   const body = new FormData();
-  body.set('chat_id',String(chatId)); body.set('caption',String(text).slice(0,1000)); body.set('photo',new Blob([buffer],{type:'image/jpeg'}),file);
+  body.set('chat_id',String(chatId)); body.set('caption',caption); body.set('photo',new Blob([image.buffer],{type:image.mime||'image/jpeg'}),image.fileName||'anime.jpg');
   if (keyboard) body.set('reply_markup',JSON.stringify(keyboard));
   const response = await fetchImpl(`https://api.telegram.org/bot${token}/sendPhoto`,{method:'POST',body,signal:AbortSignal.timeout(20000)});
   const data=await response.json().catch(()=>({}));if(!response.ok||!data.ok)throw new Error(data.description||`Telegram sendPhoto gagal (${response.status}).`);return data.result;
@@ -71,9 +77,9 @@ function menuText(user, uptime) {
   const balance=Number(user.balanceIDR)||0, points=Number(user.loyaltyPoints)||0;
   return `${greeting}\n\nRuntime bot: ${uptime}\nID pengguna: ${user.id}\nMulai: ${dateID(user.firstSeenAt)}\nSaldo kamu, ${name}: ${money(balance)}\nPoin loyalitas: ${points} 🎁\n\n1 pembelian yang selesai atau deposit yang terverifikasi = 1 poin. 1 poin bernilai Rp10.\n\nPilih menu di bawah untuk melanjutkan:`;
 }
-async function renderHome(chatId,user,{token,fetchImpl,startedAt,photo=false}={}) {
+async function renderHome(chatId,user,{token,fetchImpl,startedAt,photo=false,animeImageFetcher=fetchAnimeImage}={}) {
   const text=menuText(user,getStoreUptimeText(startedAt));
-  if(photo) return sendWelcomePhoto(token,chatId,text,fetchImpl,mainMenuKeyboard());
+  if(photo) return sendWelcomePhoto(token,chatId,text,fetchImpl,mainMenuKeyboard(),animeImageFetcher);
   return sendText(token,chatId,text,fetchImpl,mainMenuKeyboard());
 }
 async function renderPackages(chatId,plan,page,opts) {
@@ -89,7 +95,7 @@ async function renderTier(chatId,plan,tier,opts) {
   const stockData=await getAvailableStoreStock(plan,tier,{env:opts.env});
   const text=`Paket: ${item.label}\nJenis bot: ${STORE_PLANS[plan]}\n${stockData.available===null?'Stok belum ditentukan':`Stok tersedia: ${stockData.available}`}\n\n⚙️ Spesifikasi\n${item.specs}\n\nHarga draft 25 hari: ${tierPriceLine(plan,tier,opts.env)}\n\nPilih durasi:`;
   const rows=[]; for(let i=0;i<STORE_DURATIONS.length;i+=2) rows.push(STORE_DURATIONS.slice(i,i+2).map(days=>({text:`${days} hari`,callback:`buy:duration:${plan}:${tier}:${days}`})));
-  rows.push([{text:'⬅️ Paket lain',callback:`buy:page:${plan}:0`},{text:'Menu utama',callback:'menu:home'}]);
+  rows.push([{text:'⬅️ Kembali ke paket',callback:`buy:page:${plan}:0`},{text:'Menu utama',callback:'menu:home'}]);
   return sendText(opts.token,chatId,text,opts.fetchImpl,buttons(rows));
 }
 async function renderDuration(chatId,userId,plan,tier,days,opts) {
@@ -194,14 +200,14 @@ async function handleCallback(update,opts){const q=update.callback_query,chatId=
   }catch(error){return sendText(opts.token,chatId,`${error.message||'Proses gagal.'}\n\nKalau ada keraguan, jangan transfer dulu.`,opts.fetchImpl,buttons([[{text:'⬅️ Menu utama',callback:'menu:home'}]]));}
   return sendText(opts.token,chatId,'Tombol sudah tidak berlaku. Buka /start untuk menu terbaru.',opts.fetchImpl,backMenu());
 }
-export async function handleStoreTelegramUpdate(update,{env=process.env,fetchImpl=fetch,now=()=>new Date(),startedAt=Date.now(),logger=console}={}){
+export async function handleStoreTelegramUpdate(update,{env=process.env,fetchImpl=fetch,now=()=>new Date(),startedAt=Date.now(),logger=console,animeImageFetcher=fetchAnimeImage}={}){
   const token=env.TELEGRAM_STORE_BOT_TOKEN;if(!token)return{ignored:true,reason:'missing-token'};
   const q=update?.callback_query;
   if(q){const chat=q.message?.chat;if(!chat||chat.type!=='private')return{ignored:true};const from=q.from||{};await touchStoreUser(from,{env,now:now().toISOString()});await handleCallback(update,{env,fetchImpl,token,startedAt});return{ignored:false};}
   const message=update?.message;if(!message?.chat)return{ignored:true};if(message.chat.type!=='private')return{ignored:true};
   const from=message.from||{};const text=String(message.text||'').trim();const isStart=/^\/start(?:@\w+)?(?:\s|$)/i.test(text);const isMenu=/^\/(?:start|menu)(?:@\w+)?(?:\s|$)/i.test(text);
   const user=await touchStoreUser(from,{env,now:now().toISOString(),updateId:update.update_id,isStart});
-  if(isMenu){await renderHome(message.chat.id,user,{token,fetchImpl,startedAt,env,photo:isStart});return{ignored:false};}
+  if(isMenu){await renderHome(message.chat.id,user,{token,fetchImpl,startedAt,env,photo:isStart,animeImageFetcher});return{ignored:false};}
   if(/^\/cancel(?:@\w+)?$/i.test(text)){await setStoreFlow(user.id,null,{env});await sendText(token,message.chat.id,'Proses dibatalkan.',fetchImpl,backMenu());return{ignored:false};}
   if(message.photo||message.document){const proof=await handlePaymentProof(message,update,{env,fetchImpl,token,startedAt});if(proof)return{ignored:false};}
   if(text){const flow=await completeTextFlow(message,update,{env,fetchImpl,token,startedAt});if(flow)return{ignored:false};}
