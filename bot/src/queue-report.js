@@ -31,8 +31,9 @@ export function formatQueueStatus(status) {
   }
 
   lines.push(`🧾 Batas aktif: ${limits.maxActiveJobs || 1} worker, maks ${limits.maxQueuedJobs ?? '-'} job mengantre, `
-    + `target unduhan ${limits.maxDownloadMb ?? '-'} MB, batas kirim ${limits.sendLimitMb ?? '-'} MB, `
-    + `MP3 maks ${limits.maxAudioMinutes ?? '-'} menit.`);
+    + `MP3 maks ${limits.maxAudioMb ?? '-'} MB (${limits.maxAudioMinutes ?? '-'} menit), `
+    + `MP4 maks ${limits.maxVideoMb ?? limits.maxDownloadMb ?? '-'} MB, `
+    + `batas kirim ${limits.sendLimitMb ?? '-'} MB.`);
   lines.push(`💾 Ruang disk kosong: ${status?.freeDiskBytes == null ? 'tidak terbaca' : `${mb(status.freeDiskBytes)} MB`} · minimal aman ${mb(limits.minFreeDiskBytes)} MB.`);
   lines.push('Urutan: owner didahulukan, lalu ukuran terkecil, lalu FIFO untuk ukuran sama/tidak diketahui.');
   return lines.join('\n');

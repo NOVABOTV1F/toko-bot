@@ -8,6 +8,7 @@ import { getResourceLimits } from './resource-queue.js';
 
 const exec = promisify(execFile);
 const DEFAULT_ROOT = path.resolve('data/downloads');
+const OUTBOX_DIRNAME = 'outbox';
 
 function isYouTube(url) {
   const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
@@ -21,6 +22,20 @@ function formatAttempts(audio) {
     : ['best[ext=mp4]/best', 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]', 'bv*+ba/b', 'b'];
 }
 
+// Tangga kualitas video otomatis supaya file tetap bisa dikirim bot (batas Telegram 50 MB).
+export const VIDEO_QUALITY_LADDER = ['720', '480', '360'];
+export function videoLadderSelectors(heights = VIDEO_QUALITY_LADDER) {
+  return heights.map(h => `best[ext=mp4][height<=${h}]/best[height<=${h}],best[ext=mp4][height<=${h}]/best[height<=${h}]`);
+}
+/** Perkiraan bitrate MP3 (Kbps) agar hasil muat di bawah batas aman kirim. */
+export function audioQualityForDuration(durationSeconds, sendSafeBytes) {
+  const seconds = Number(durationSeconds);
+  const safe = Number(sendSafeBytes);
+  if (!Number.isFinite(seconds) || seconds <= 0 || !Number.isFinite(safe) || safe <= 0) return null;
+  const kbps = Math.floor((safe * 8) / seconds / 1000) - 4;
+  if (!Number.isFinite(kbps) || kbps < 32) return null; // di bawah 32 Kbps hasilnya sudah tidak layak
+  return `${Math.min(192, kbps)}K`;
+}
 function detailFor(error) {
   return String(error?.stderr || error?.message || '')
     .replace(/https?:\/\/\S+/gi, '[tautan disamarkan]')
@@ -40,12 +55,12 @@ function friendlyFailure(errors, source, audio, limits) {
     return 'yt-dlp perlu ffmpeg untuk mengubah hasil menjadi MP3/MP4. Pasang ffmpeg pada egg/host (bash install-tools.sh --install), lalu coba lagi.';
   }
   if (/max-filesize|filesize exceeds/i.test(detail)) {
-    return `Hasil unduhan melebihi batas server ${limits.maxDownloadMb} MB. Coba sumber yang lebih pendek/rendah resolusi.`;
+    return `Hasil unduhan melebihi batas server ${audio ? limits.maxAudioMb : limits.maxVideoMb} MB. Coba sumber yang lebih pendek/rendah resolusi.`;
   }
   return `Unduhan lokal yt-dlp gagal${detail ? `: ${detail}` : ''}`;
 }
 
-/** Metadata ringan sebelum unduhan (durasi + judul) supaya MP3 kepanjangan dibatalkan lebih awal. */
+/** Metadata ringan sebelum unduhan (durasi + judul) supaya pembatalan dini hemat bandwidth. */
 async function probeSource(source, { env = process.env, execImpl = exec, isYouTubeUrl = isYouTube(source) } = {}) {
   const bin = String(env.YT_DLP_PATH || 'yt-dlp').trim() || 'yt-dlp';
   const args = ['--no-playlist', '--skip-download', '--no-warnings', '--print', '%(duration)s\t%(title)s\t%(filesize)s'];
@@ -65,30 +80,59 @@ async function probeSource(source, { env = process.env, execImpl = exec, isYouTu
   };
 }
 
-export function explainSendLimit(sizeBytes, limits = getResourceLimits()) {
+export function explainSendLimit(sizeBytes, limits = getResourceLimits(), kind = 'file') {
   const mb = (bytes) => (bytes / 1024 / 1024).toFixed(1);
+  const capMb = kind === 'mp3' ? limits.maxAudioMb : kind === 'mp4' ? limits.maxVideoMb : limits.maxDownloadMb;
   if (sizeBytes > limits.sendLimitMb * 1024 * 1024) {
-    return `File ${mb(sizeBytes)} MB melebihi batas kirim bot ${limits.sendLimitMb} MB. Server menyimpan hasil di folder unduhan sementara; kirim ulang sumber yang lebih pendek atau ambil manual lewat panel.`;
+    return `File ${mb(sizeBytes)} MB melebihi batas kirim bot Telegram ${limits.sendLimitMb} MB. Hasil disimpan di folder unduhan server (lihat .riwayat); kirim ulang sumber yang lebih pendek atau minta versi audio saja.`;
   }
-  if (sizeBytes > limits.maxDownloadMb * 1024 * 1024) {
-    return `File ${mb(sizeBytes)} MB melewati target maksimum ${limits.maxDownloadMb} MB dan dibatalkan sebelum penuh di disk.`;
+  if (sizeBytes > capMb * 1024 * 1024) {
+    return `File ${mb(sizeBytes)} MB melewati target maksimum ${capMb} MB dan dibatalkan sebelum penuh di disk.`;
   }
-  return `File ${mb(sizeBytes)} MB (batas kirim bot ${limits.sendLimitMb} MB, target server ${limits.maxDownloadMb} MB).`;
+  return `File ${mb(sizeBytes)} MB (batas kirim bot ${limits.sendLimitMb} MB, target server ${capMb} MB).`;
+}
+
+export function isInsideRoot(root, target) {
+  const base = path.resolve(root), file = path.resolve(target);
+  return file !== base && file.startsWith(`${base}${path.sep}`);
+}
+
+/** Hapus SATU file hasil unduhan; ditolak kalau di luar folder unduhan atau berupa file sensitif. */
+export async function deleteDownloadedFile(file, { rootDir = DEFAULT_ROOT } = {}) {
+  const root = path.resolve(rootDir);
+  const target = path.resolve(String(file || ''));
+  if (!file || !isInsideRoot(root, target)) throw new Error('Lokasi file di luar folder unduhan; penghapusan ditolak.');
+  if (/(^|[._])(env|key|pem|p12)$/i.test(target) || /(^|\/)\.env/i.test(target)) throw new Error('File konfigurasi tidak boleh dihapus dari jalur ini.');
+  const stat = await fs.stat(target).catch(() => null);
+  if (!stat) return { removed: false, freedBytes: 0, reason: 'file sudah tidak ada' };
+  if (!stat.isFile()) throw new Error('Hanya file hasil unduhan yang boleh dihapus, bukan folder.');
+  await fs.unlink(target);
+  return { removed: true, freedBytes: stat.size };
 }
 
 async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_ROOT, env = process.env, logger = console, onDurationBlocked } = {}) {
   const limits = getResourceLimits(env);
-  const maxBytes = limits.maxDownloadBytes;
+  const capBytes = audio ? limits.maxAudioBytes : limits.maxVideoBytes;
+  const capMb = audio ? limits.maxAudioMb : limits.maxVideoMb;
   const source = validSource(url);
   const timeoutMs = Number(env.DOWNLOAD_TIMEOUT_MS || (audio ? 240000 : 300000));
   const root = path.resolve(rootDir);
+  const outbox = path.join(root, OUTBOX_DIRNAME);
   await fs.mkdir(root, { recursive: true });
   const jobDir = path.join(root, `yt-${randomUUID()}`);
   await fs.mkdir(jobDir, { mode: 0o700 });
   const failures = [];
   let probe = null;
+  let archived = null; // file besar yang disimpan permanen di outbox (tidak dimuat ke RAM)
+  const archiveFile = async (file, sizeBytes, title) => {
+    await fs.mkdir(outbox, { recursive: true, mode: 0o700 });
+    const stored = path.join(outbox, `${randomUUID()}${path.extname(file) || (audio ? '.mp3' : '.mp4')}`);
+    await fs.copyFile(file, stored);
+    await fs.chmod(stored, 0o600).catch(() => {});
+    return { path: stored, sizeBytes, title, kind: audio ? 'mp3' : 'mp4' };
+  };
   try {
-    // Preflight: batalkan MP3 yang durasinya melewati batas sebelum bandwidth terpakai.
+    // Preflight: batalkan sumber yang melewati batas durasi/ukuran sebelum bandwidth terpakai.
     const useRealExec = execImpl === exec;
     if (probeImpl || useRealExec) {
       try {
@@ -113,20 +157,23 @@ async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_R
         throw error;
       }
     }
-    for (const [index, selector] of formatAttempts(audio).entries()) {
+    const plan = [];
+    for (const selector of formatAttempts(audio)) plan.push({ selector, label: selector });
+    if (!audio) for (const selector of videoLadderSelectors()) plan.push({ selector, label: 'turun-kualitas', capped: true });
+    const fitBytes = limits.sendSafeBytes;
+    const runSelector = async (entry, index, audioQuality) => {
       const attemptDir = path.join(jobDir, String(index + 1));
       await fs.mkdir(attemptDir, { mode: 0o700 });
       const template = path.join(attemptDir, '%(id)s.%(ext)s');
       const args = [
-        '--no-playlist', '--no-progress', '--max-filesize', String(maxBytes),
-        '--socket-timeout', '25', '--retries', '1', '-f', selector,
+        '--no-playlist', '--no-progress', '--max-filesize', String(capBytes),
+        '--socket-timeout', '25', '--retries', '1', '-f', entry.selector,
         '-o', template, '--print', 'after_move:filepath',
       ];
       if (isYouTube(source)) args.push('--js-runtimes', 'node');
-      if (audio) args.push('-x', '--audio-format', 'mp3', '--audio-quality', '128K');
+      if (audio) args.push('-x', '--audio-format', 'mp3', '--audio-quality', audioQuality || String(env.MP3_AUDIO_QUALITY || '128K'));
       else args.push('--merge-output-format', 'mp4');
       args.push(source);
-
       try {
         const { stdout } = await execImpl(env.YT_DLP_PATH || 'yt-dlp', args, {
           timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true,
@@ -135,20 +182,11 @@ async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_R
         const resolved = file ? path.resolve(file) : '';
         if (!resolved || !resolved.startsWith(`${attemptDir}${path.sep}`)) throw new Error('yt-dlp tidak menghasilkan berkas unduhan.');
         const stat = await fs.stat(resolved);
-        if (!stat.isFile() || stat.size <= 0 || stat.size > maxBytes) throw new Error(`Hasil kosong atau melewati batas ${Math.round(maxBytes / 1024 / 1024)} MB.`);
+        if (!stat.isFile() || stat.size <= 0 || stat.size > capBytes) throw new Error(`Hasil kosong atau melewati batas ${capMb} MB.`);
         const ext = path.extname(resolved).toLowerCase();
         if (audio && ext !== '.mp3') throw new Error('yt-dlp belum menghasilkan MP3; pastikan ffmpeg terpasang.');
         if (!audio && !['.mp4', '.m4v'].includes(ext)) throw new Error('Format video hasil tidak didukung; pastikan ffmpeg terpasang.');
-        return {
-          buffer: await fs.readFile(resolved),
-          mime: audio ? 'audio/mpeg' : 'video/mp4',
-          title: probe?.title || path.basename(resolved, path.extname(resolved)),
-          sizeBytes: stat.size,
-          durationSeconds: probe?.durationSeconds ?? null,
-          exceedsSendLimit: stat.size > limits.sendLimitMb * 1024 * 1024,
-          sendLimitNotice: explainSendLimit(stat.size, limits),
-          formatSelector: selector,
-        };
+        return { resolved, stat, ext, attemptDir };
       } catch (error) {
         if (error?.code === 'ENOENT') {
           throw new Error('yt-dlp belum terpasang. Pterodactyl: jalankan `bash install-tools.sh --install` (Node.js 22+ dan ffmpeg harus tersedia di egg/host). Termux: `pkg install yt-dlp ffmpeg nodejs`.');
@@ -156,14 +194,98 @@ async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_R
         if (error?.code === 'MP3_DURATION_LIMIT') throw error;
         if (error?.killed) throw new Error(`Unduhan lokal melewati batas waktu ${Math.round(timeoutMs / 1000)} detik.`);
         failures.push(error);
-        // attempt yang gagal dibersihkan, jobDir dibersihkan total di finally
         await fs.rm(attemptDir, { recursive: true, force: true }).catch(() => {});
+        return null;
       }
+    };
+
+    const finish = async ({ resolved, stat, title }, { qualityNote } = {}) => {
+      const sizeBytes = stat.size;
+      const fitsSend = sizeBytes <= limits.sendLimitMb * 1024 * 1024;
+      const base = {
+        mime: audio ? 'audio/mpeg' : 'video/mp4',
+        title: title || probe?.title || path.basename(resolved, path.extname(resolved)),
+        sizeBytes,
+        durationSeconds: probe?.durationSeconds ?? null,
+        exceedsSendLimit: !fitsSend,
+        sendLimitNotice: explainSendLimit(sizeBytes, limits, audio ? 'mp3' : 'mp4'),
+        archivedSizeBytes: archived?.sizeBytes || null,
+        archivedPath: archived?.path || null,
+        qualityNote: qualityNote || null,
+      };
+      if (!fitsSend) {
+        // File di atas batas kirim Telegram tidak dimuat ke RAM; disimpan permanen di outbox.
+        archived = archived || await archiveFile(resolved, sizeBytes, base.title);
+        return { ...base, archivedSizeBytes: archived.sizeBytes, archivedPath: archived.path, buffer: null, outboxPath: archived.path, formatSelector: null };
+      }
+      return { ...base, buffer: await fs.readFile(resolved), formatSelector: null };
+    };
+
+    const kbps = value => Number(String(value || '').replace(/[^0-9]/g, '')) || 0;
+    const fitMb = Math.round(fitBytes / 1024 / 1024);
+    // MP3: kalau durasi diketahui, pilih bitrate yang hasilnya kemungkinan sudah muat di bawah batas kirim.
+    let preferredQuality = String(env.MP3_AUDIO_QUALITY || '128K');
+    if (audio) {
+      const fitted = audioQualityForDuration(probe?.durationSeconds, fitBytes);
+      if (fitted && kbps(fitted) < kbps(preferredQuality)) preferredQuality = fitted;
+    }
+
+    // 1) Percobaan format utama.
+    let oversize = null;
+    for (const [index, entry] of plan.entries()) {
+      if (entry.capped) break;
+      const ok = await runSelector(entry, index, audio ? preferredQuality : undefined);
+      if (!ok) continue;
+      if (ok.stat.size <= fitBytes) return { ...(await finish(ok, { qualityNote: kbps(preferredQuality) && kbps(preferredQuality) < 128 ? `Bitrate dipilih ${preferredQuality} agar muat di bawah ${fitMb} MB.` : null })), formatSelector: entry.selector };
+      if (!oversize || ok.stat.size < oversize.stat.size) oversize = ok;
+      if (audio) break; // MP3: tangga kualitas berupa bitrate, bukan resolusi
+    }
+
+    // 2) Hasil utama terlalu besar untuk dikirim bot: arsipkan, lalu coba versi ringan supaya tetap terkirim.
+    if (oversize) {
+      const heavyMb = Math.round(oversize.stat.size / 1024 / 1024);
+      let lighter = null;
+      if (audio && enabledFlag(env.MP3_AUTO_BITRATE, true)) {
+        const lower = `${Math.max(32, Math.floor(kbps(preferredQuality) / 2))}K`;
+        for (const [offset, entry] of formatAttempts(true).entries()) {
+          const ok = await runSelector(entry, 100 + offset, lower);
+          if (!ok) continue;
+          if (ok.stat.size <= fitBytes) { lighter = { ok, note: `Bitrate diturunkan ke ${lower}` }; break; }
+          await fs.rm(ok.attemptDir, { recursive: true, force: true }).catch(() => {});
+        }
+      } else if (!audio && enabledFlag(env.VIDEO_AUTO_DOWNGRADE, true)) {
+        for (const entry of plan.filter(e => e.capped)) {
+          const ok = await runSelector(entry, plan.indexOf(entry));
+          if (!ok) continue;
+          const height = entry.selector.match(/height<=\s*(\d+)/)?.[1] || 'lebih rendah';
+          if (ok.stat.size <= fitBytes) { lighter = { ok, note: `Kualitas diturunkan ke ${height}p` }; break; }
+          await fs.rm(ok.attemptDir, { recursive: true, force: true }).catch(() => {});
+        }
+      }
+      if (lighter) {
+        archived = await archiveFile(oversize.resolved, oversize.stat.size, probe?.title || '');
+        logger.info?.(`[unduh] ${audio ? 'MP3' : 'MP4'} ${heavyMb} MB > batas kirim ${limits.sendLimitMb} MB; ${lighter.note.toLowerCase()} dikirim, arsip ${archived.sizeBytes ? Math.round(heavyMb) : 0} MB disimpan`);
+        return {
+          ...(await finish(lighter.ok, { qualityNote: `${lighter.note} agar muat di bawah ${fitMb} MB. Versi ${heavyMb} MB tersimpan di server (hapus lewat .riwayat).` })),
+          formatSelector: audio ? formatAttempts(true)[0] : entrySelector(plan, lighter.ok),
+        };
+      }
+      return { ...(await finish(oversize)), formatSelector: null };
     }
     throw new Error(friendlyFailure(failures, source, audio, limits));
   } finally {
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
   }
+}
+
+function entrySelector(plan, ok) {
+  const dir = Number(path.basename(ok.attemptDir));
+  return Number.isFinite(dir) ? (plan.find((entry, index) => String(index + 1) === String(dir))?.selector || null) : null;
+}
+function enabledFlag(value, fallback) {
+  const raw = String(value ?? '').trim().toLowerCase();
+  if (!raw) return fallback;
+  return !['0', 'false', 'no', 'off'].includes(raw);
 }
 
 export const downloadLocalVideo = (url, options) => run(url, false, options);

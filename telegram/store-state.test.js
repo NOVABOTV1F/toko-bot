@@ -7,6 +7,7 @@ import {
   attachStorePaymentProof, claimStoreDepositPayment, claimStoreOrderPayment, createStoreDeposit,
   createStoreOrder, createStoreTransfer, getAvailableStoreStock, getStoreBalance, getStorePrice,
   reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, setStoreStock, storeOrderInfo, touchStoreUser,
+  recordDownloadHistory, listDownloadHistory, deleteDownloadHistory, sweepDownloadFiles,
 } from './store-state.js';
 
 async function fixture(extra={}) {
@@ -94,4 +95,88 @@ test('owner stock settings persist safely and affect live availability; other ac
   const saved = JSON.parse(await fs.readFile(f.env.TELEGRAM_STORE_SETTINGS_PATH, 'utf8'));
   assert.equal(saved.stock.telegram.free, 5); assert.equal(saved.audit.at(-1).actor, '9001');
   assert.equal((await fs.stat(f.env.TELEGRAM_STORE_SETTINGS_PATH)).mode & 0o077, 0);
+});
+
+// --- riwayat + hapus file unduhan (permintaan user: hapus permanen, aman, hanya milik sendiri) ---
+async function histFixture() {
+  const f = await fixture();
+  const root = path.join(path.dirname(f.env.TELEGRAM_STORE_DATA_PATH), 'downloads');
+  await fs.mkdir(path.join(root, 'outbox'), { recursive: true });
+  return { ...f, root, env: { ...f.env, DOWNLOAD_ROOT_DIR: root } };
+}
+function fakeFs(root) {
+  const removed = [];
+  return { removed, removeFile: async file => {
+    const target = path.resolve(file);
+    if (target !== path.resolve(root) && !target.startsWith(`${path.resolve(root)}${path.sep}`)) throw new Error('di luar folder unduhan');
+    await fs.rm(target, { force: true }); removed.push(target); return { removed: true, freedBytes: 4096 };
+  } };
+}
+test('riwayat unduhan hanya menampilkan milik user dan menyimpan file yang tidak terkirim', async t => {
+  const f = await histFixture(); t.after(f.cleanup);
+  const keep = path.join(f.root, 'outbox', 'besar.mp4'); await fs.writeFile(keep, Buffer.alloc(4096));
+  await recordDownloadHistory('7001', [{ kind: 'mp4', status: 'stored', sizeBytes: 4096, path: keep, title: 'Lagu A', source: 'youtube' }], { env: f.env });
+  await recordDownloadHistory('7002', [{ kind: 'mp3', status: 'sent', sizeBytes: 2048, title: 'Lagu B', source: 'youtube' }], { env: f.env });
+  const mine = await listDownloadHistory('7001', { env: f.env });
+  assert.equal(mine.total, 1); assert.equal(mine.storedCount, 1); assert.equal(mine.storedBytes, 4096);
+  assert.equal(mine.entries[0].title, 'Lagu A');
+  const other = await listDownloadHistory('7002', { env: f.env });
+  assert.equal(other.total, 1); assert.equal(other.entries[0].userId, '7002');
+  assert.equal(other.entries.some(r => r.title === 'Lagu A'), false, 'riwayat user lain tidak bocor');
+});
+test('path di luar folder unduhan tidak pernah dicatat sebagai file yang bisa dihapus', async t => {
+  const f = await histFixture(); t.after(f.cleanup);
+  await recordDownloadHistory('7001', [{ kind: 'mp4', status: 'stored', sizeBytes: 10, path: path.join(path.dirname(f.root), 'telegram-store.json') }], { env: f.env });
+  const listed = await listDownloadHistory('7001', { env: f.env });
+  assert.equal(listed.entries[0].path, '', 'path asing dibuang');
+  assert.equal(listed.storedCount, 0);
+});
+test('hapus riwayat: file fisik ikut hilang, entri hilang, audit tercatat, user lain tidak kena', async t => {
+  const f = await histFixture(); t.after(f.cleanup);
+  const mineFile = path.join(f.root, 'outbox', 'milik-7001.mp4'); await fs.writeFile(mineFile, Buffer.alloc(4096));
+  const otherFile = path.join(f.root, 'outbox', 'milik-7002.mp4'); await fs.writeFile(otherFile, Buffer.alloc(4096));
+  await recordDownloadHistory('7001', [{ kind: 'mp4', status: 'stored', sizeBytes: 4096, path: mineFile }], { env: f.env });
+  await recordDownloadHistory('7002', [{ kind: 'mp4', status: 'stored', sizeBytes: 4096, path: otherFile }], { env: f.env });
+  const fs2 = fakeFs(f.root);
+  const res = await deleteDownloadHistory('7001', 'all', { env: f.env, removeFile: fs2.removeFile });
+  assert.equal(res.removedEntries, 1); assert.equal(res.filesDeleted, 1); assert.equal(res.freedBytes, 4096);
+  assert.equal(await fs.stat(mineFile).then(() => true, () => false), false, 'file 7001 hilang permanen');
+  assert.equal(await fs.stat(otherFile).then(() => true, () => false), true, 'file user lain utuh');
+  assert.deepEqual((await listDownloadHistory('7001', { env: f.env })).entries, []);
+  assert.equal((await listDownloadHistory('7002', { env: f.env })).total, 1);
+  const audit = JSON.parse(await fs.readFile(f.env.TELEGRAM_STORE_DATA_PATH, 'utf8')).auditLog.at(-1);
+  assert.equal(audit.action, 'delete_download_history'); assert.equal(String(audit.actor), '7001');
+  assert.match(audit.scope, /semua riwayat/);
+  assert.equal(audit.entries, 1);
+});
+test('hapus per nomor hanya menyentuh nomor milik user, nomor kosong diberi pesan', async t => {
+  const f = await histFixture(); t.after(f.cleanup);
+  const a = path.join(f.root, 'a.mp3'); const b = path.join(f.root, 'b.mp3');
+  await fs.writeFile(a, Buffer.alloc(4096)); await fs.writeFile(b, Buffer.alloc(4096));
+  await recordDownloadHistory('7001', [{ kind: 'mp3', status: 'stored', sizeBytes: 4096, path: a }, { kind: 'mp3', status: 'stored', sizeBytes: 4096, path: b }], { env: f.env });
+  const fs2 = fakeFs(f.root);
+  const one = await deleteDownloadHistory('7001', { numbers: [1] }, { env: f.env, removeFile: fs2.removeFile });
+  assert.equal(one.removedEntries, 1); assert.equal(one.remaining, 1);
+  assert.equal(await fs.stat(a).then(() => true, () => false), false);
+  assert.equal(await fs.stat(b).then(() => true, () => false), true);
+  const nope = await deleteDownloadHistory('7001', { numbers: [9] }, { env: f.env, removeFile: fs2.removeFile });
+  assert.equal(nope.removedEntries, 0); assert.match(nope.note, /tidak ada/i);
+  await assert.rejects(deleteDownloadHistory('7001', { numbers: [] }, { env: f.env }), /Nomor riwayat tidak valid/);
+});
+test('sapu file sisa: tanpa riwayat dan lama dihapus, yang tercatat dan baru dipertahankan', async t => {
+  const f = await histFixture(); t.after(f.cleanup);
+  const tracked = path.join(f.root, 'outbox', 'tercatat.mp4'); await fs.writeFile(tracked, Buffer.alloc(4096));
+  const orphan = path.join(f.root, 'sisa.mp4'); await fs.writeFile(orphan, Buffer.alloc(4096));
+  const fresh = path.join(f.root, 'baru.mp4'); await fs.writeFile(fresh, Buffer.alloc(4096));
+  await recordDownloadHistory('7001', [{ kind: 'mp4', status: 'stored', sizeBytes: 4096, path: tracked }], { env: f.env });
+  const fs2 = fakeFs(f.root);
+  const now = Date.now();
+  await fs.utimes(orphan, new Date(now - 48 * 3600 * 1000), new Date(now - 48 * 3600 * 1000));
+  const res = await sweepDownloadFiles({ env: f.env, downloadRoot: f.root, removeFile: fs2.removeFile,
+    listFiles: async () => [{ path: tracked, mtimeMs: now }, { path: orphan, mtimeMs: now - 48 * 3600 * 1000 }, { path: fresh, mtimeMs: now }] });
+  assert.equal(res.removedCount, 1, 'hanya file yatim lama yang dihapus');
+  assert.equal(res.keptTracked >= 1, true); assert.equal(res.keptYoung >= 1, true);
+  assert.equal(await fs.stat(orphan).then(() => true, () => false), false);
+  assert.equal(await fs.stat(tracked).then(() => true, () => false), true);
+  assert.equal((await listDownloadHistory('7001', { env: f.env })).total, 1, 'riwayat tidak ikut hilang');
 });

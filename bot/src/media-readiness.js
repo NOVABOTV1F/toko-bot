@@ -46,7 +46,7 @@ export async function mediaReadiness({ env = process.env, probeImpl = defaultPro
     rows.push(result.ok ? `  ✅ ${name}: ${result.detail || 'tersedia'}` : `  ❌ ${name}: tidak jalan (${result.code}${result.detail ? ` · ${result.detail}` : ''})`);
   }
   rows.push(`💾 Disk kosong: ${freeDisk == null ? 'tidak terbaca' : `${mb(freeDisk)} MB`} (minimal aman ${mb(limits.minFreeDiskBytes)} MB)`);
-  rows.push(`🚧 Batas: worker ${limits.maxActiveJobs}, antrean maks ${limits.maxQueuedJobs}, unduhan ${limits.maxDownloadMb} MB, kirim ${limits.sendLimitMb} MB, MP3 ${limits.maxAudioMinutes} menit${limits.smokeTest ? ' · SMOKE_TEST_MODE aktif (batas kecil)' : ''}.`);
+  rows.push(`🚧 Batas: worker ${limits.maxActiveJobs}, antrean maks ${limits.maxQueuedJobs}, MP3 maks ${limits.maxAudioMb ?? limits.maxDownloadMb} MB (${limits.maxAudioMinutes} menit), MP4 maks ${limits.maxVideoMb ?? limits.maxDownloadMb} MB, kirim ${limits.sendLimitMb} MB${limits.smokeTest ? ' · SMOKE_TEST_MODE aktif (batas kecil)' : ''}.`);
   rows.push(`👤 Owner WA: ${flag('OWNER_NUMBER', env.OWNER_NUMBER)} (format digit, contoh 628xxxxxxxxxx).`);
   rows.push(`📝 Mode bot: ${String(env.BOT_MODE || 'private').trim().toLowerCase()} · prefix ${String(env.BOT_PREFIX || '.').slice(0, 4)} · pendaftaran media: ${registeredCount == null ? 'tidak terbaca' : `${registeredCount} pengguna aktif`}.`);
 

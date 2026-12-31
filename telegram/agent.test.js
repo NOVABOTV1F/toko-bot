@@ -203,3 +203,90 @@ test('Telegram owner-agent stays private-only and private state uses restrictive
   await setTelegramMemory('11',[{role:'user',content:'teks saja'}]);await saveTelegramResearch('11',{query:'kuota',startedAt:new Date().toISOString(),completedAt:new Date().toISOString(),elapsedMs:12,details:'Sumber https://example.com'});
   const saved=await fs.readFile(process.env.TELEGRAM_STATE_PATH,'utf8');assert.doesNotMatch(saved,/"nolink":true/);assert.match(saved,/teks saja/);assert.ok(saved.includes('Sumber https://example.com'));const st=await fs.stat(process.env.TELEGRAM_STATE_PATH);assert.equal(st.mode&0o077,0);
 });
+
+// --- riwayat unduhan + hapus permanen (fitur baru batch MP3/MP4) ---
+async function historyEnv(t) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lina-ownhist-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'downloads');
+  await fs.mkdir(root, { recursive: true });
+  return { env: { OWNER_CHAT_ID: '11', TELEGRAM_STORE_DATA_PATH: path.join(dir, 'telegram-store.json'), DOWNLOAD_ROOT_DIR: root }, root };
+}
+async function seed(env, root, rows) {
+  const { recordDownloadHistory } = await import('./store-state.js');
+  for (const row of rows) {
+    const file = path.join(root, row.name);
+    await fs.writeFile(file, Buffer.alloc(row.size || 4096));
+    await recordDownloadHistory('11', [{ kind: row.kind, status: 'stored', sizeBytes: row.size || 4096, path: file, title: row.title }], { env });
+  }
+}
+test('/riwayat kosong dijelaskan, bukan bikin error', async t => {
+  const { env } = await historyEnv(t);
+  const sent = [];
+  const out = await handleTelegramUpdate(makeUpdate('/riwayat'), { env, sendMessage: (...a) => sent.push(a) });
+  assert.match(out.answer, /RIWAYAT UNDUHAN · kosong/);
+  assert.match(out.answer, /\.hapus <nomor>/);
+});
+test('/riwayat lalu /hapus 1 menghapus file fisik permanen dan memberi ruang bebas', async t => {
+  const { env, root } = await historyEnv(t);
+  await seed(env, root, [{ name: 'mp3-besar.mp3', kind: 'mp3', size: 8192, title: 'Lagu Hapus' }, { name: 'mp4-arsip.mp4', kind: 'mp4', size: 4096, title: 'Video Arsip' }]);
+  const list = await handleTelegramUpdate(makeUpdate('/riwayat'), { env, sendMessage: () => {} });
+  assert.match(list.answer, /1\. MP3 · 0\.0 MB · 📦 masih di server/);
+  assert.match(list.answer, /Lagu Hapus/);
+  assert.match(list.answer, /File di server: 2/);
+  const del = await handleTelegramUpdate(makeUpdate('/hapus 1'), { env, sendMessage: () => {} });
+  assert.match(del.answer, /TERHAPUS · 1 entri/);
+  assert.match(del.answer, /ruang bebas: 0\.0 MB|8192|0\.0 MB/);
+  assert.equal(await fs.stat(path.join(root, 'mp3-besar.mp3')).then(() => true, () => false), false, 'file hilang dari disk');
+  assert.equal(await fs.stat(path.join(root, 'mp4-arsip.mp4')).then(() => true, () => false), true, 'entri lain tidak ikut terhapus');
+  const again = await handleTelegramUpdate(makeUpdate('/riwayat'), { env, sendMessage: () => {} });
+  assert.match(again.answer, /1\. MP4/);
+  assert.equal(again.answer.includes('Lagu Hapus'), false);
+});
+test('/hapus nomor tak dikenal tidak menghapus apa pun, /hapus tanpa angka minta format', async t => {
+  const { env, root } = await historyEnv(t);
+  await seed(env, root, [{ name: 'jangan.mp3', kind: 'mp3', size: 1024, title: 'Aman' }]);
+  const noArg = await handleTelegramUpdate(makeUpdate('/hapus'), { env, sendMessage: () => {} });
+  assert.match(noArg.answer, /Format: \.hapus <nomor>/);
+  const nope = await handleTelegramUpdate(makeUpdate('/hapus 7'), { env, sendMessage: () => {} });
+  assert.match(nope.answer, /Tidak ada yang dihapus/);
+  assert.equal(await fs.stat(path.join(root, 'jangan.mp3')).then(() => true, () => false), true);
+});
+test('/hapussemua minta konfirmasi dulu, baru benar-benar menghapus', async t => {
+  const { env, root } = await historyEnv(t);
+  await seed(env, root, [{ name: 'a.mp3', kind: 'mp3', size: 1024, title: 'A' }, { name: 'b.mp4', kind: 'mp4', size: 2048, title: 'B' }]);
+  const ask = await handleTelegramUpdate(makeUpdate('/hapussemua'), { env, sendMessage: () => {} });
+  assert.match(ask.answer, /KONFIRMASI/);
+  assert.match(ask.answer, /PERMANEN/);
+  assert.equal(await fs.stat(path.join(root, 'a.mp3')).then(() => true, () => false), true, 'belum ada yang hilang sebelum konfirmasi');
+  const go = await handleTelegramUpdate(makeUpdate('/hapussemua ya'), { env, sendMessage: () => {} });
+  assert.match(go.answer, /RIWAYAT DIBERSIHKAN · 2 entri/);
+  assert.deepEqual((await fs.readdir(root)).sort(), [], 'semua file riwayat user hilang');
+  const after = await handleTelegramUpdate(makeUpdate('/riwayat'), { env, sendMessage: () => {} });
+  assert.match(after.answer, /kosong/);
+});
+test('/beresi menghapus file sisa tanpa riwayat, data sesi tetap utuh', async t => {
+  const { env, root } = await historyEnv(t);
+  const { recordDownloadHistory } = await import('./store-state.js');
+  const tracked = path.join(root, 'tercatat.mp4');
+  await fs.writeFile(tracked, Buffer.alloc(1024));
+  await recordDownloadHistory('11', [{ kind: 'mp4', status: 'stored', sizeBytes: 1024, path: tracked }], { env });
+  const yatim = path.join(root, 'sisa-crash.mp3');
+  await fs.writeFile(yatim, Buffer.alloc(2048));
+  const old = new Date(Date.now() - 48 * 3600 * 1000);
+  await fs.utimes(yatim, old, old);
+  const out = await handleTelegramUpdate(makeUpdate('/beresi'), { env, sendMessage: () => {} });
+  assert.match(out.answer, /BERES-BERES FILE SISA/);
+  assert.match(out.answer, /File tanpa riwayat \(.24 jam\) dihapus: 1/);
+  assert.equal(await fs.stat(yatim).then(() => true, () => false), false);
+  assert.equal(await fs.stat(tracked).then(() => true, () => false), true, 'file yang masih ada di riwayat tidak disentuh');
+});
+test('riwayat unduhan tidak muncul untuk non-owner dan perintah lain tetap aman', async t => {
+  const { env, root } = await historyEnv(t);
+  await seed(env, root, [{ name: 'rahasia.mp3', kind: 'mp3', size: 1024, title: 'Rahasia' }]);
+  const sent = [];
+  const intruder = await handleTelegramUpdate(makeUpdate('/hapussemua ya', { chatId: 555 }), { env, sendMessage: (...a) => sent.push(a) });
+  assert.equal(intruder.ignored, true);
+  assert.equal(sent.length, 0);
+  assert.equal(await fs.stat(path.join(root, 'rahasia.mp3')).then(() => true, () => false), true, 'file owner tidak bisa dihapus orang lain');
+});

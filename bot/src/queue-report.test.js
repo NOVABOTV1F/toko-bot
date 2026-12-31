@@ -6,7 +6,7 @@ import path from 'node:path';
 import { formatQueueStatus, queueStatusReport } from './queue-report.js';
 
 const base = {
-  limits: { maxActiveJobs: 1, maxQueuedJobs: 6, minFreeDiskBytes: 180 * 1024 * 1024, maxDownloadMb: 200, sendLimitMb: 50, maxAudioMinutes: 70 },
+  limits: { maxActiveJobs: 1, maxQueuedJobs: 6, minFreeDiskBytes: 180 * 1024 * 1024, maxDownloadMb: 180, maxAudioMb: 80, maxVideoMb: 180, sendLimitMb: 50, maxAudioMinutes: 1440 },
   freeDiskBytes: 1024 * 1024 * 1024,
 };
 
@@ -14,7 +14,7 @@ test('antrean kosong dilaporkan apa adanya dengan batas aktif, bukan ditebak', a
   const text = formatQueueStatus({ ...base, active: null, waiting: [] });
   assert.match(text, /Tidak ada job yang sedang berjalan \(antrean kosong\)/);
   assert.match(text, /Tidak ada job lain yang menunggu/);
-  assert.match(text, /200 MB, batas kirim 50 MB, MP3 maks 70 menit/);
+  assert.match(text, /MP3 maks 80 MB \(1440 menit\), MP4 maks 180 MB, batas kirim 50 MB/);
   assert.match(text, /1024\.0 MB · minimal aman 180\.0 MB/);
 });
 

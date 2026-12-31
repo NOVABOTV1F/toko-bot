@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { downloadLocalMp3, downloadLocalVideo } from './local-downloader.js';
+import { audioQualityForDuration, deleteDownloadedFile, downloadLocalMp3, downloadLocalVideo } from './local-downloader.js';
 
 test('local downloader reports installation instructions when yt-dlp is absent', async () => {
   await assert.rejects(downloadLocalMp3('https://youtu.be/abc', { env: { YT_DLP_PATH: '/no/such/aria-yt-dlp' } }), /install-tools\.sh --install/);
@@ -37,7 +37,7 @@ test('YouTube Shorts-style video URL uses Node JS runtime, tries format fallback
   assert.equal(calls[1][calls[1].indexOf('-f') + 1], 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]');
   assert.equal(calls[2][calls[2].indexOf('-f') + 1], 'bv*+ba/b');
   assert.equal(calls[3][calls[3].indexOf('-f') + 1], 'b');
-  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 200 * 1024 * 1024), 'batas file mengikuti target 200 MB');
+  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 180 * 1024 * 1024), 'batas file MP4 mengikuti target 180 MB');
   assert.deepEqual(await fs.readdir(root), []);
 });
 
@@ -102,4 +102,91 @@ test('metadata probe yang gagal tidak menghentikan unduhan dan hasil melaporkan 
   assert.equal(result.durationSeconds, null);
   assert.equal(result.exceedsSendLimit, false);
   assert.match(result.sendLimitNotice, /batas kirim bot 50 MB/);
+});
+
+test('MP3 memakai batas ukuran 80 MB (bukan 200 MB) dan durasi panjang tidak ditolak lagi', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-mp3cap-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const execImpl = async (_bin, args) => {
+    calls.push(args);
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'lagu.mp3');
+    await fs.writeFile(output, Buffer.alloc(2048));
+    return { stdout: `${output}\n` };
+  };
+  const probeImpl = async () => ({ durationSeconds: 3 * 3600, title: 'Podcast 3 jam', sizeBytes: null });
+  const result = await downloadLocalMp3('https://youtu.be/podcast', { execImpl, probeImpl, rootDir: root, env: {} });
+  assert.equal(result.mime, 'audio/mpeg');
+  assert.equal(result.durationSeconds, 3 * 3600, 'durasi 3 jam tidak dibatalkan (batas lama 70 menit sudah dicabut)');
+  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 80 * 1024 * 1024), 'batas file MP3 mengikuti target 80 MB');
+  const quality = Number(String(calls[0][calls[0].indexOf('--audio-quality') + 1]).replace('K', ''));
+  assert.ok(quality < 128, `bitrate otomatis diturunkan agar muat dikirim (dapat ${quality}K)`);
+  assert.match(result.qualityNote, /Bitrate dipilih/);
+  assert.equal(result.exceedsSendLimit, false);
+});
+
+test('durasi MP3 yang tidak mungkin muat bahkan dengan bitrate rendah diberi batas jujur', () => {
+  // 8 jam butuh di bawah 13 Kbps untuk masuk 47 MB -> tidak layak, jadi tidak dipaksakan.
+  assert.equal(audioQualityForDuration(8 * 3600, 47 * 1024 * 1024), null);
+  assert.equal(audioQualityForDuration(3 * 3600, 47 * 1024 * 1024), '32K');
+  assert.equal(audioQualityForDuration(30 * 60, 47 * 1024 * 1024), '192K', 'durasi pendek punya ruang bitrate lebih tinggi, tapi tidak dipakai karena default 128K');
+  assert.equal(audioQualityForDuration(null, 0), null);
+  assert.equal(audioQualityForDuration(null, 47 * 1024 * 1024), null);
+});
+
+test('MP4 60 MB tidak dikirim mentah: kualitas diturunkan sampai muat, versi besar diarsipkan', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-ladder-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const execImpl = async (_bin, args) => {
+    calls.push(args);
+    const selector = args[args.indexOf('-f') + 1];
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'clip.mp4');
+    const bytes = selector.includes('height<=') ? 1200 : 60 * 1024 * 1024;
+    await fs.writeFile(output, Buffer.alloc(bytes, 1));
+    return { stdout: `${output}\n` };
+  };
+  const result = await downloadLocalVideo('https://youtu.be/big', { execImpl, rootDir: root, env: {} });
+  assert.equal(result.buffer.length, 1200, 'yang dimuat ke memori hanyalah versi yang muat dikirim');
+  assert.equal(result.exceedsSendLimit, false);
+  assert.match(result.qualityNote, /Kualitas diturunkan ke 720p/);
+  assert.equal(result.archivedSizeBytes, 60 * 1024 * 1024, 'file besar tetap tercatat supaya user bisa menghapusnya');
+  assert.ok(result.archivedPath && result.archivedPath.startsWith(path.join(root, 'outbox')), 'arsip berada di bawah folder unduhan');
+  assert.ok(calls.some(args => String(args[args.indexOf('-f') + 1]).includes('height<=720')), 'tangga kualitas 720p dicoba');
+  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 180 * 1024 * 1024), 'batas file MP4 mengikuti target 180 MB');
+});
+
+test('MP4 yang tetap di atas batas kirim disimpan di server tanpa dimuat ke RAM', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-keep-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const execImpl = async (_bin, args) => {
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'besar.mp4');
+    await fs.writeFile(output, Buffer.alloc(60 * 1024 * 1024, 7));
+    return { stdout: `${output}\n` };
+  };
+  const result = await downloadLocalVideo('https://youtu.be/huge', { execImpl, rootDir: root, env: { VIDEO_AUTO_DOWNGRADE: '0' } });
+  assert.equal(result.buffer, null, 'file di atas batas kirim tidak pernah dibaca ke RAM');
+  assert.equal(result.exceedsSendLimit, true);
+  assert.equal(result.outboxPath, result.archivedPath);
+  assert.match(result.sendLimitNotice, /melebihi batas kirim bot Telegram 50 MB/);
+  const left = await fs.readdir(root);
+  assert.deepEqual(left, ['outbox'], 'hanya arsip yang tersisa, direktori kerja dibersihkan');
+});
+test('hapus file unduhan: hanya file di dalam folder unduhan, konfigurasi ditolak', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-del-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'hasil.mp3');
+  await fs.writeFile(file, Buffer.alloc(2048));
+  const ok = await deleteDownloadedFile(file, { rootDir: root });
+  assert.equal(ok.removed, true);
+  assert.equal(ok.freedBytes, 2048);
+  assert.equal(await fs.stat(file).then(() => true, () => false), false, 'file hilang permanen');
+  const outside = path.join(os.tmpdir(), 'jangan-hapus.mp4');
+  await fs.writeFile(outside, Buffer.alloc(10));
+  await assert.rejects(deleteDownloadedFile(outside, { rootDir: root }), /di luar folder unduhan/);
+  await assert.rejects(deleteDownloadedFile(path.join(root, '..', 'data', 'telegram-store.json'), { rootDir: path.join(root, 'downloads') }), /di luar folder unduhan/);
+  await assert.rejects(deleteDownloadedFile(path.join(root, '.env'), { rootDir: root }), /ditolak|tidak boleh dihapus/);
+  const missing = await deleteDownloadedFile(path.join(root, 'sudah-hilang.mp3'), { rootDir: root });
+  assert.deepEqual({ removed: missing.removed, freedBytes: missing.freedBytes }, { removed: false, freedBytes: 0 });
+  await fs.rm(outside, { force: true });
 });

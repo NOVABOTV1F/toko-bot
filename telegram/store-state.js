@@ -14,7 +14,7 @@ export const STORE_TIERS = Object.freeze({
 const DEFAULT_BASE_25 = Object.freeze({ telegram: { free: 0, standard: 8129, pro: 11129, ultra: 13129 }, whatsapp: { free: 0, standard: 9129, pro: 12129, ultra: 14129 } });
 const HOLDING_ORDER = new Set(['menunggu_pembayaran', 'perlu_verifikasi', 'menunggu_owner', 'disetujui_manual', 'aktif_manual']);
 const PENDING_TRANSFERS = new Set(['menunggu_persetujuan']);
-const DEFAULT_DB = () => ({ version: 1, users: [], orders: [], deposits: [], transfers: [], redeemedVouchers: [], ledger: [], loyaltyEntries: [], auditLog: [] });
+const DEFAULT_DB = () => ({ version: 1, users: [], orders: [], deposits: [], transfers: [], redeemedVouchers: [], ledger: [], loyaltyEntries: [], auditLog: [], downloadHistory: [] });
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const bool = (value) => /^(1|true|yes|on)$/i.test(String(value || ''));
 const clone = (value) => structuredClone(value);
@@ -25,7 +25,7 @@ function parseObject(value) { try { const parsed = JSON.parse(String(value || ''
 function normalizedDb(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Data toko Telegram rusak; pulihkan data/telegram-store.json sebelum melanjutkan.');
   const db = { ...DEFAULT_DB(), ...value };
-  for (const key of ['users','orders','deposits','transfers','redeemedVouchers','ledger','loyaltyEntries','auditLog']) if (!Array.isArray(db[key])) db[key] = [];
+  for (const key of ['users','orders','deposits','transfers','redeemedVouchers','ledger','loyaltyEntries','auditLog','downloadHistory']) if (!Array.isArray(db[key])) db[key] = [];
   return db;
 }
 async function isAlive(pid) { if (!Number.isInteger(pid) || pid < 1) return false; try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
@@ -279,3 +279,108 @@ export async function storeOrderInfo(orderId,{env=process.env}={}){return inspec
 export function getStorePaymentDestination(env, method) { return paymentNumber(env,method); }
 export function getStoreSupport(env=process.env){return {name:String(env.STORE_SUPPORT_NAME||'Support'),username:String(env.STORE_SUPPORT_TELEGRAM_USERNAME||'').replace(/^@/,''),phone:String(env.SUPPORT_PHONE||'').trim()};}
 export function getStoreUptimeText(startedAt=Date.now()){return getStoreUptime(startedAt);}
+
+/* ── Riwayat unduhan + pembersihan file (hemat storage server) ──────────────
+   Catatan: hanya entri milik user yang minta, dan hanya file di dalam folder
+   unduhan yang boleh dihapus. Folder data/ (sesi/pairing/DB) tidak pernah disentuh. */
+const DOWNLOAD_HISTORY_LIMIT = 500;
+function cleanSourceLabel(value) {
+  let url = null;
+  try { url = new URL(String(value || '')); } catch { return ''; }
+  if (!/^https?:$/.test(url.protocol)) return '';
+  const keep = url.searchParams.get('v') || url.searchParams.get('id') || url.searchParams.get('si');
+  return `${url.hostname}${url.pathname}${keep ? `?${url.searchParams.get('v') ? 'v' : 'id'}=${keep}` : ''}`.slice(0, 200);
+}
+function safeStoredPath(value, downloadRoot) {
+  const root = path.resolve(downloadRoot || path.join('data', 'downloads'));
+  const target = path.resolve(String(value || ''));
+  return target !== root && target.startsWith(`${root}${path.sep}`) ? target : '';
+}
+export async function recordDownloadHistory(userId, entries, { env = process.env, now = new Date().toISOString() } = {}) {
+  const id = String(userId || '');
+  if (!/^\d{1,20}$/.test(id)) throw new Error('ID Telegram tidak valid.');
+  const downloadRoot = path.resolve(env.DOWNLOAD_ROOT_DIR || path.join('data', 'downloads'));
+  const rows = Array.isArray(entries) ? entries : [entries];
+  return transact(db => {
+    const added = [];
+    for (const row of rows) {
+      const kind = ['mp4', 'mp3', 'lirik'].includes(row?.kind) ? row.kind : 'file';
+      const sizeBytes = Number.isFinite(Number(row?.sizeBytes)) && Number(row.sizeBytes) > 0 ? Math.round(Number(row.sizeBytes)) : 0;
+      const stored = safeStoredPath(row?.path, downloadRoot);
+      const entry = {
+        id: crypto.randomUUID(),
+        userId: id,
+        createdAt: now,
+        kind,
+        status: ['stored', 'failed', 'sent'].includes(row?.status) ? row.status : 'sent',
+        sizeBytes,
+        title: cleanName(row?.title || '', '').slice(0, 120),
+        source: cleanSourceLabel(row?.source),
+        path: row?.status === 'failed' ? '' : stored,
+      };
+      db.downloadHistory.push(entry);
+      added.push(entry);
+    }
+    db.downloadHistory = db.downloadHistory.slice(-DOWNLOAD_HISTORY_LIMIT);
+    return { added: added.length, entries: added };
+  }, env);
+}
+export async function listDownloadHistory(userId, { env = process.env, limit = 10 } = {}) {
+  const rows = await inspect(db => db.downloadHistory.filter(row => row.userId === String(userId)), env);
+  const latest = rows.slice(-Math.max(1, Math.min(50, Number(limit) || 10)));
+  const storedBytes = rows.filter(row => row.path && !row.deletedAt).reduce((sum, row) => sum + (Number(row.sizeBytes) || 0), 0);
+  return { total: rows.length, entries: latest, storedBytes, storedCount: rows.filter(row => row.path && !row.deletedAt).length };
+}
+/**
+ * Hapus riwayat milik user + file fisik permanen.
+ * mode: 'all' (semua milik user) | { numbers:[1,2] } berdasar nomor tampilan listDownloadHistory terbaru.
+ */
+export async function deleteDownloadHistory(userId, mode = 'all', { env = process.env, removeFile = async () => ({ removed: false, freedBytes: 0 }), now = new Date().toISOString() } = {}) {
+  const id = String(userId || '');
+  if (!/^\d{1,20}$/.test(id)) throw new Error('ID Telegram tidak valid.');
+  const numbers = mode === 'all' ? null : (Array.isArray(mode?.numbers) ? mode.numbers.map(Number).filter(Number.isFinite) : null);
+  if (mode !== 'all' && !numbers?.length) throw new Error('Nomor riwayat tidak valid. Contoh: .hapus 2 atau .hapussemua');
+  return transact(async db => {
+    const mine = db.downloadHistory.filter(row => row.userId === id);
+    if (!mine.length) return { removedEntries: 0, filesDeleted: 0, freedBytes: 0, missingFiles: 0, note: 'Riwayat kamu sudah kosong.' };
+    const ordered = mine.map((row, index) => ({ row, number: index + 1 }));
+    const picked = numbers ? ordered.filter(({ number }) => numbers.includes(number)) : ordered;
+    if (!picked.length) return { removedEntries: 0, filesDeleted: 0, freedBytes: 0, missingFiles: 0, note: 'Nomor itu tidak ada di riwayat kamu.' };
+    let freedBytes = 0, filesDeleted = 0, missingFiles = 0, failures = 0;
+    for (const { row } of picked) {
+      if (row.path) {
+        try {
+          const result = await removeFile(row.path);
+          if (result?.removed) { freedBytes += Number(result.freedBytes) || 0; filesDeleted += 1; } else missingFiles += 1;
+        } catch { failures += 1; }
+      }
+    }
+    const ids = new Set(picked.map(({ row }) => row.id));
+    db.downloadHistory = db.downloadHistory.filter(row => !ids.has(row.id));
+    recordAudit(db, id, 'delete_download_history', `count:${ids.size}`, {
+      entries: ids.size, filesDeleted, freedBytes,
+      scope: numbers ? `nomor ${numbers.join(',')}` : 'semua riwayat milik user',
+    });
+    return {
+      removedEntries: ids.size, filesDeleted, freedBytes, missingFiles, failed: failures,
+      scope: numbers ? `nomor ${numbers.join(',')}` : 'semua riwayat milik kamu',
+      remaining: db.downloadHistory.filter(row => row.userId === id).length, at: now,
+    };
+  }, env);
+}
+/** Beres berantakan: file di folder unduhan yang tidak lagi tercatat di riwayat (sisa crash/restart). */
+export async function sweepDownloadFiles({ env = process.env, downloadRoot, listFiles = async () => [], maxAgeMs = 24 * 60 * 60 * 1000, removeFile = async () => ({ removed: false, freedBytes: 0 }), now = Date.now() } = {}) {
+  const root = path.resolve(downloadRoot || env?.DOWNLOAD_ROOT_DIR || path.join('data', 'downloads'));
+  const tracked = new Set((await inspect(db => db.downloadHistory.map(row => row.path).filter(Boolean), env)).map(file => path.resolve(file)));
+  let removedCount = 0, freedBytes = 0, keptTracked = 0, keptYoung = 0;
+  for (const item of await listFiles(root)) {
+    const target = path.resolve(typeof item === 'string' ? item : String(item?.path || ''));
+    if (!safeStoredPath(target, root)) continue;
+    if (tracked.has(target)) { keptTracked += 1; continue; }
+    const ageMs = Number(typeof item === 'object' ? item?.mtimeMs : NaN);
+    if (Number.isFinite(ageMs) && now - ageMs < maxAgeMs) { keptYoung += 1; continue; }
+    const result = await removeFile(target).catch(() => null);
+    if (result?.removed) { removedCount += 1; freedBytes += Number(result.freedBytes) || 0; }
+  }
+  return { removedCount, freedBytes, keptTracked, keptYoung };
+}

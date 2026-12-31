@@ -1,9 +1,12 @@
 import { isIP } from 'node:net';
+import path from 'node:path';
 import { askAI, selectedAIProvider } from '../bot/src/ai.js';
 import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramResearch, saveTelegramResearch, setTelegramGroup, setTelegramMemory } from './state.js';
 import { getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
 import { validSource } from '../bot/src/naze-api.js';
 import { downloadQueueOptions, runDownloadFlow } from '../bot/src/download-flow.js';
+import { deleteDownloadHistory, listDownloadHistory, recordDownloadHistory } from './store-state.js';
+import { deleteDownloadedFile } from '../bot/src/local-downloader.js';
 import { parseCommand } from './command-text.js';
 
 const MAX_REPLY = 4000;
@@ -13,6 +16,11 @@ const SYSTEM_PROMPT = 'Kamu agen AI pribadi Telegram untuk owner. Jawab bahasa I
 const history = new Map();
 const moderationCounts = new Map();
 const mediaCommands = new Set(['play','mp3','tt','hd','hdv','sa','brat','bratpjg','genefoto']);
+const historyCommands = new Set(['riwayat','history','hapus','hapussemua','beresi']);
+const MB = 1024 * 1024;
+const mbOf = bytes => (Number(bytes || 0) / MB).toFixed(1);
+const downloadRoot = (env = process.env) => path.resolve(String(env.DOWNLOAD_ROOT_DIR || 'data/downloads'));
+const dateId = value => { try { return new Intl.DateTimeFormat('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Jakarta' }).format(new Date(value)); } catch { return 'tanggal tidak jelas'; } };
 
 export function safePublicHttps(raw) {
   let url;
@@ -74,8 +82,11 @@ function mathResult(expression) {
   const sum = () => { let v = product(); while (tokens[p] === '+' || tokens[p] === '-') { const op = tokens[p++], r = product(); v = op === '+' ? v+r : v-r; } return v; };
   const value = sum(); if (p !== tokens.length || !Number.isFinite(value)) throw Error('Ekspresi tidak valid.'); return value;
 }
+const menuList = names => [...names].map(name => `/${name}`).join(', ');
 function menuText() {
-  return ['TOKO DIGITAL LINA BOT · menu', '', 'AI owner: /ai (v1 Gemini, v2 Groq, v3 OpenRouter)' , 'Owner: /o, /keys, /usekey-v1-1, /useprovider-v1, /useprovider-auto (v1 Gemini, v2 Groq, v3 OpenRouter)', 'Kemampuan & batas nyata: /capabilities', 'Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch', 'Media: /play (video + MP3 + LRC jika tersedia), /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Agent ini hanya membalas chat pribadi OWNER_CHAT_ID.', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
+  return ['TOKO DIGITAL LINA BOT · menu', '', 'AI owner: /ai (v1 Gemini, v2 Groq, v3 OpenRouter)' , 'Owner: /o, /keys, /usekey-v1-1, /useprovider-v1, /useprovider-auto (v1 Gemini, v2 Groq, v3 OpenRouter)', 'Kemampuan & batas nyata: /capabilities', 'Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch', 'Media: /play (MP4 dulu, lalu MP3, lalu lirik jika tersedia), ' + menuList([...mediaCommands].filter(name => name !== 'play')),
+  'Bersih-bersih: /riwayat (12 unduhan terakhir + file yang masih di server), /hapus <nomor>, /hapussemua ya, /beresi (sapu file sisa tanpa riwayat)',
+  'Batas unduh: MP3 bebas durasi maksimal 80 MB, MP4 maksimal 180 MB; Telegram hanya menerima 50 MB sehingga sisanya diarsipkan di server', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Agent ini hanya membalas chat pribadi OWNER_CHAT_ID.', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
 }
 async function telegramCall(token, method, payload, fetchImpl) {
   if (!token) throw new Error('TELEGRAM_OWNER_BOT_TOKEN belum disetel.');
@@ -98,6 +109,60 @@ async function readTelegramMedia(message, token, fetchImpl) {
   const buffer = Buffer.from(await response.arrayBuffer());
   if (!buffer.length || buffer.length > Math.min(MAX_TELEGRAM_FILE, getResourceLimits().maxInputBytes)) throw new Error('File Telegram kosong atau melewati batas input server.');
   return buffer;
+}
+async function rememberDownloads(chatId, source, summary = {}, env = process.env) {
+  const rows = [];
+  if (summary.video) rows.push({ kind: 'mp4', sizeBytes: summary.video.sizeBytes, status: summary.video.ok ? 'sent' : summary.video.blocked === 'send_limit' ? 'stored' : 'failed', path: summary.video.outboxPath || summary.video.archivedPath, source });
+  if (summary.audio) rows.push({ kind: 'mp3', sizeBytes: summary.audio.sizeBytes, status: summary.audio.ok ? 'sent' : summary.audio.blocked === 'send_limit' ? 'stored' : 'failed', path: summary.audio.outboxPath || summary.audio.archivedPath, source });
+  if (summary.lyrics?.ok) rows.push({ kind: 'lirik', sizeBytes: summary.lyrics.bytes, status: 'sent', source });
+  if (!rows.length) return null;
+  try { return await recordDownloadHistory(chatId, rows, { env }); } catch { return null; }
+}
+async function historyReply(chatId, env = process.env) {
+  const data = await listDownloadHistory(chatId, { env, limit: 12 });
+  if (!data.total) return 'RIWAYAT UNDUHAN · kosong\nBelum ada unduhan yang tercatat dari akun ini. Setelah bot mengirim file, rinciannya muncul di sini.\nPerintah: .hapus <nomor> · .hapussemua · .beresi';
+    const lines = data.entries.map((row, index) => `${index + 1}. ${row.kind.toUpperCase()} · ${mbOf(row.sizeBytes)} MB · ${row.status === 'failed' ? '❌ gagal' : row.status === 'stored' ? '📦 masih di server' : '✅ terkirim'}${row.path && row.status === 'sent' ? ' (+arsip di server)' : ''} · ${dateId(row.createdAt)}${row.title ? ` · ${row.title}` : ''}`);
+  return `RIWAYAT UNDUHAN · 12 terbaru dari ${data.total}\n${lines.join('\n')}\n\n📦 File di server: ${data.storedCount} (${mbOf(data.storedBytes)} MB)\nHapus: .hapus <nomor> atau .hapussemua (file ikutan terhapus permanen, bukan cuma riwayat)`;
+}
+async function deleteReply(chatId, numbers, env = process.env) {
+  const root = downloadRoot(env);
+  const result = await deleteDownloadHistory(chatId, { numbers }, {
+    env,
+    removeFile: file => deleteDownloadedFile(file, { rootDir: root }),
+  });
+  if (result.removedEntries) return `🗑️ TERHAPUS · ${result.removedEntries} entri riwayat (${result.scope})\nFile dihapus permanen: ${result.filesDeleted}${result.missingFiles ? ` · sudah tidak ada: ${result.missingFiles}` : ''}${result.failed ? ` · gagal: ${result.failed}` : ''}\nRuang dibebaskan: ${mbOf(result.freedBytes)} MB\nSisa riwayat kamu: ${result.remaining} entri`;
+  return `Tidak ada yang dihapus: ${result.note || 'nomor tidak ditemukan'}. Ketik .riwayat untuk melihat nomor yang benar.`;
+}
+async function deleteAllReply(chatId, confirmed, env = process.env) {
+  if (confirmed !== 'ya') {
+    const data = await listDownloadHistory(chatId, { env, limit: 1 });
+    if (!data.total) return 'Riwayat unduhan kamu sudah kosong. Tidak ada file yang dihapus.';
+    return `⚠️ KONFIRMASI\nIni akan menghapus PERMANEN ${data.total} entri riwayat kamu + ${data.storedCount} file di server (${mbOf(data.storedBytes)} MB). File yang sudah terkirim ke chat tidak ikut terhapus dari chat.\nKirim: .hapussemua ya`;
+  }
+  const root = downloadRoot(env);
+  const result = await deleteDownloadHistory(chatId, 'all', { env, removeFile: file => deleteDownloadedFile(file, { rootDir: root }) });
+  return `🗑️ RIWAYAT DIBERSIHKAN · ${result.removedEntries} entri\nFile terhapus permanen: ${result.filesDeleted} · ruang bebas: ${mbOf(result.freedBytes)} MB\nCatatan: riwayat user lain tidak disentuh, folder data/ aman.`;
+}
+async function sweepReply(env = process.env) {
+  const root = downloadRoot(env);
+  const { readdir, stat } = await import('node:fs/promises');
+  const walk = async dir => {
+    const out = [];
+    for (const name of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+      const full = path.join(dir, name.name);
+      if (name.isDirectory()) out.push(...await walk(full));
+      else if (name.isFile()) out.push({ path: full, mtimeMs: (await stat(full).catch(() => null))?.mtimeMs || 0 });
+    }
+    return out;
+  };
+  const { sweepDownloadFiles } = await import('./store-state.js');
+  const result = await sweepDownloadFiles({
+    env,
+    downloadRoot: root,
+    listFiles: async () => walk(root),
+    removeFile: file => deleteDownloadedFile(file, { rootDir: root }),
+  });
+  return `🧹 BERES-BERES FILE SISA\nFile tanpa riwayat (>24 jam) dihapus: ${result.removedCount} · ruang bebas: ${mbOf(result.freedBytes)} MB\nTetap dipertahankan: ${result.keptTracked} masih tercatat riwayat, ${result.keptYoung} masih baru.`;
 }
 async function sendFile(sendMedia, chatId, method, buffer, filename, mime, caption, replyTo) {
   if (Buffer.byteLength(buffer) > 50 * 1024 * 1024) throw new Error('File melebihi batas kirim Telegram 50 MB.');
@@ -165,7 +230,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   if (/^useprovider-(?:auto|v[1-3]|[1-3])$/.test(name)) { const provider=name.slice('useprovider-'.length); try { const {setDefaultAIProvider}=await import('../bot/src/private-keys.js'); const result=await setDefaultAIProvider(provider); return respond(`Provider default: ${result.label}.`); } catch(error) { return respond(error.message); } }
   if (/^(?:addkey-|newkey-)/.test(name)) return respond('Key tidak boleh dikirim melalui chat. Isi key langsung di linadigital.env atau Environment panel server; tidak pernah ditampilkan kembali.');
   if (name === 'menu' || name === 'help') return respond(menuText());
-  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
+  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi). Batas unduh: MP3 80 MB (durasi bebas), MP4 180 MB, kirim Telegram 50 MB; file lebih besar diarsipkan di server dan bisa kamu hapus sendiri. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
   if (name === 'ping') return respond(`ONLINE · Node ${process.version} · uptime ${Math.floor(process.uptime()/60)} menit · RSS ${Math.round(process.memoryUsage().rss/1024/1024)} MB`);
   if (name === 'waktu' || name === 'time') return respond(new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(now()));
   if (name === 'ai' || name === 'ask') {
@@ -199,6 +264,20 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
       return respond(`RISET GAGAL · ${arg}\nMulai: ${formatResearchTime(new Date(startedAt))} WIB\nSelesai: ${formatResearchTime(new Date(completedAt))} WIB\nTotal nyata: ${formatElapsed(elapsedMs)}\n${error.message || 'Pencarian gagal.'} Coba lagi nanti.`);
     }
   }
+  if (name === 'riwayat' || name === 'history') {
+    try { return respond(await historyReply(chatId, env)); } catch (error) { return respond(`Riwayat tidak dapat dibaca: ${error?.message || 'gagal'}`); }
+  }
+  if (name === 'hapus') {
+    const numbers = String(arg || '').match(/\d+/g)?.map(Number).filter(n => n > 0) || [];
+    if (!numbers.length) return respond('Format: .hapus <nomor>\nAmbil nomornya dari .riwayat (contoh: .hapus 2). Untuk semua: .hapussemua ya');
+    try { return respond(await deleteReply(chatId, numbers, env)); } catch (error) { return respond(`Penghapusan gagal: ${error?.message || 'gagal'}`); }
+  }
+  if (name === 'hapussemua') {
+    try { return respond(await deleteAllReply(chatId, String(arg || '').trim().toLowerCase(), env)); } catch (error) { return respond(`Penghapusan gagal: ${error?.message || 'gagal'}`); }
+  }
+  if (name === 'beresi') {
+    try { return respond(await sweepReply(env)); } catch (error) { return respond(`Beres-beres gagal: ${error?.message || 'gagal'}`); }
+  }
   if (name === 'play' || name === 'mp3' || name === 'tt') {
     if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
     try { validSource(arg); } catch (error) { return respond(error?.message || 'Tautan sumber tidak didukung.'); }
@@ -227,6 +306,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
           sendAudio: file => sendFile(sendMedia, chatId, 'sendAudio', file.buffer, 'audio.mp3', file.mime || 'audio/mpeg', `${file.title || 'Audio'}\n${file.sendLimitNotice || ''}`.slice(0, 900), replyTo),
           sendLyrics: timed => sendFile(sendMedia, chatId, 'sendDocument', Buffer.from(timed.lrc, 'utf8'), `${timed.title || 'lirik'}.lrc`, 'text/plain', 'Lirik bertimestamp (.lrc).', replyTo),
         });
+        await rememberDownloads(chatId, arg, summary, env);
         const ok = [summary.video?.ok && 'MP4', summary.audio?.ok && 'MP3', summary.lyrics?.ok && 'lirik'].filter(Boolean);
         const reasons = [];
         if (wantVideo && summary.video && !summary.video.ok) reasons.push(`MP4 - Layanan online: ${cleanReason(summary.video.raw?.primaryError)}; downloader lokal: ${cleanReason(summary.video.raw?.fallbackError)}`);

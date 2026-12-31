@@ -33,7 +33,7 @@ async function stepTry(primary, fallback) {
   // harus dianggap gagal supaya downloader lokal tetap dicoba, bukan "hasil kosong".
   const run = async task => {
     const file = await task();
-    if (!file?.buffer?.length) throw new Error('hasil kosong');
+    if (!file?.buffer?.length && !file?.outboxPath) throw new Error('hasil kosong');
     return file;
   };
   try { return { file: await run(primary), error: null }; }
@@ -83,19 +83,27 @@ export async function runDownloadFlow(options) {
     } else {
       const file = attempt.file;
       try {
-        if (!file?.buffer?.length) throw new Error('hasil kosong');
-        if ((file.sizeBytes ?? file.buffer.length) > limits.maxDownloadBytes) {
-          const error = new Error(`Ukuran MP4 ${mb(file.sizeBytes ?? file.buffer.length)} MB melewati target ${limits.maxDownloadMb} MB; file dibersihkan.`);
+        const sizeBytes = file.sizeBytes ?? file.buffer?.length ?? 0;
+        if (!file?.buffer?.length && !file?.outboxPath) throw new Error('hasil kosong');
+        if (sizeBytes > (limits.maxVideoBytes || limits.maxDownloadBytes)) {
+          const error = new Error(`Ukuran MP4 ${mb(sizeBytes)} MB melewati target ${limits.maxVideoMb || limits.maxDownloadMb} MB; file dibersihkan.`);
           error.code = 'SIZE_LIMIT';
           throw error;
         }
-        await sendVideo(file);
-        const sizeBytes = file.sizeBytes ?? file.buffer.length;
-        summary.video = { ok: true, sizeBytes };
-        const overSendLimit = sizeBytes > limits.sendLimitMb * 1024 * 1024;
-        const limitNote = overSendLimit ? `\n⚠️ ${file.sendLimitNotice || `Ukuran ${mb(sizeBytes)} MB melewati batas kirim ${limits.sendLimitMb} MB; sebagian platform menolak file sebesar ini.`}` : '';
-        if (progress) await notify(sendMessage, `✅ MP4 terkirim (${mb(sizeBytes)} MB).${limitNote}\nLangkah 2/3 · MP3: sedang diunduh.`);
-        else if (overSendLimit) await notify(sendMessage, `⚠️ MP4 terkirim ${mb(sizeBytes)} MB, melewati batas kirim ${limits.sendLimitMb} MB. ${file.sendLimitNotice || 'Kalau platform menolak, minta versi audio saja (.mp3).'}`);
+        if (!file.buffer?.length) {
+          // Jujur: file di atas 50 MB memang tidak bisa dikirim bot Telegram.
+          summary.video = { ok: false, blocked: 'send_limit', sizeBytes, outboxPath: file.outboxPath };
+          await notify(notifyOwner, `🔎 MP4 ${mb(sizeBytes)} MB tidak bisa dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile di server: ${String(file.outboxPath || '').split('/').pop()} · hapus lewat .riwayat / .hapus.`);
+          await notify(sendMessage, `📦 MP4 ${mb(sizeBytes)} MB selesai diunduh tetapi TIDAK BISA dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile tersimpan di server: ${String(file.outboxPath || '').split('/').pop()}\nAmbil manual dari server atau hapus lewat .riwayat agar ruang aman.\nLangkah 2/3 · MP3: sedang diunduh.`);
+        } else {
+          await sendVideo(file);
+          summary.video = { ok: true, sizeBytes, outboxPath: file.archivedPath || null, archivedSizeBytes: file.archivedSizeBytes || null, qualityNote: file.qualityNote || null };
+          const overSend = sizeBytes > limits.sendLimitMb * 1024 * 1024;
+          const limitNote = overSend ? `\n⚠️ ${file.sendLimitNotice || `Ukuran ${mb(sizeBytes)} MB melewati batas kirim ${limits.sendLimitMb} MB; sebagian platform menolak file sebesar ini. Kalau gagal, minta versi audio saja (.mp3).`}` : '';
+          const archiveNote = file.archivedPath ? `\nℹ️ Versi besar (${mb(file.archivedSizeBytes)} MB) juga tersimpan di server: ${String(file.archivedPath).split('/').pop()}` : '';
+          if (progress) await notify(sendMessage, `✅ MP4 terkirim (${mb(sizeBytes)} MB).${file.qualityNote ? `\n🔧 ${file.qualityNote}` : ''}${limitNote}${archiveNote}\nLangkah 2/3 · MP3: sedang diunduh.`);
+          else if (overSend || file.qualityNote || file.archivedPath) await notify(sendMessage, `✅ MP4 terkirim (${mb(sizeBytes)} MB).${file.qualityNote ? `\n🔧 ${file.qualityNote}` : ''}${limitNote || `Ukuran ${mb(sizeBytes)} MB melewati batas kirim ${limits.sendLimitMb} MB. Kalau platform menolak, minta versi audio saja (.mp3).`}${archiveNote}`);
+        }
       } catch (error) {
         summary.video = { ok: false, reason: `file siap tetapi gagal dikirim: ${clean(error)}` };
         await notify(sendMessage, `❌ MP4 sudah diunduh tetapi GAGAL dikirim: ${summary.video.reason}`);
@@ -111,22 +119,32 @@ export async function runDownloadFlow(options) {
     const error = attempt.error;
     if (error?.code === 'MP3_DURATION_LIMIT') {
       summary.audio = { ok: false, reason: clean(error), blocked: 'duration' };
-      await notify(sendMessage, `⛔ MP3 DIBATALKAN: ${clean(error)}\nOwner bisa menaikkan batas lewat MP3_MAX_DURATION_MIN di environment.`);
+      await notify(sendMessage, `⛔ MP3 DIBATALKAN: ${clean(error)}\nOwner bisa menaikkan batas lewat MP3_MAX_DURATION_MIN (default sekarang ${limits.maxAudioMinutes || 1440} menit; batas ukuran tetap ${limits.maxAudioMb || 80} MB).`);
     } else if (error) {
       summary.audio = { ok: false, reason: clean(error), raw: error?.raw };
       await notify(sendMessage, `❌ MP3 GAGAL: ${summary.audio.reason}${video ? '' : '\n(Gagal total: tidak ada file yang terkirim.)'}`);
     } else {
       const file = attempt.file;
       try {
-        if (!file?.buffer?.length) throw new Error('hasil kosong');
-        if ((file.sizeBytes ?? file.buffer.length) > limits.maxDownloadBytes) {
-          const sendError = new Error(`Ukuran MP3 ${mb(file.sizeBytes ?? file.buffer.length)} MB melewati target ${limits.maxDownloadMb} MB.`);
+        const sizeBytes = file.sizeBytes ?? file.buffer?.length ?? 0;
+        if (!file?.buffer?.length && !file?.outboxPath) throw new Error('hasil kosong');
+        if (sizeBytes > (limits.maxAudioBytes || limits.maxDownloadBytes)) {
+          const sendError = new Error(`Ukuran MP3 ${mb(sizeBytes)} MB melewati target ${limits.maxAudioMb || limits.maxDownloadMb} MB.`);
           sendError.code = 'SIZE_LIMIT';
           throw sendError;
         }
-        await sendAudio(file);
-        summary.audio = { ok: true, sizeBytes: file.sizeBytes ?? file.buffer.length, durationSeconds: file.durationSeconds ?? null };
-        if (progress) await notify(sendMessage, `✅ MP3 terkirim (${mb(file.sizeBytes ?? file.buffer.length)} MB${file.durationSeconds ? `, ${Math.round(file.durationSeconds / 60)} menit` : ''}).`);
+        if (!file.buffer?.length) {
+          summary.audio = { ok: false, blocked: 'send_limit', sizeBytes, outboxPath: file.outboxPath, durationSeconds: file.durationSeconds ?? null };
+          await notify(notifyOwner, `🔎 MP3 ${mb(sizeBytes)} MB tidak bisa dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile di server: ${String(file.outboxPath || '').split('/').pop()} · hapus lewat .riwayat / .hapus.`);
+          await notify(sendMessage, `📦 MP3 ${mb(sizeBytes)} MB selesai diunduh tetapi TIDAK BISA dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile tersimpan di server: ${String(file.outboxPath || '').split('/').pop()}\nHapus lewat .riwayat kalau tidak dibutuhkan.`);
+        } else {
+          await sendAudio(file);
+          summary.audio = { ok: true, sizeBytes, durationSeconds: file.durationSeconds ?? null, outboxPath: file.archivedPath || null, archivedSizeBytes: file.archivedSizeBytes || null, qualityNote: file.qualityNote || null };
+          const overAudio = sizeBytes > limits.sendLimitMb * 1024 * 1024;
+          const archiveNote = file.archivedPath ? `\nℹ️ Versi besar (${mb(file.archivedSizeBytes)} MB) tersimpan di server: ${String(file.archivedPath).split('/').pop()}` : '';
+          const limitNote = overAudio ? `\n⚠️ ${file.sendLimitNotice || `Ukuran ${mb(sizeBytes)} MB melewati batas kirim ${limits.sendLimitMb} MB.`}` : '';
+          if (progress || file.qualityNote || file.archivedPath || overAudio) await notify(sendMessage, `✅ MP3 terkirim (${mb(sizeBytes)} MB${file.durationSeconds ? `, ${Math.round(file.durationSeconds / 60)} menit` : ''}).${file.qualityNote ? `\n🔧 ${file.qualityNote}` : ''}${limitNote}${archiveNote}`);
+        }
       } catch (sendError) {
         summary.audio = { ok: false, reason: `file siap tetapi gagal dikirim: ${clean(sendError)}` };
         await notify(sendMessage, `❌ MP3 sudah diunduh tetapi GAGAL dikirim: ${summary.audio.reason}`);
@@ -158,7 +176,8 @@ export async function runDownloadFlow(options) {
   if (video) { summary.video?.ok ? sent.push('MP4') : failed.push('MP4'); }
   if (audio) { summary.audio?.ok ? sent.push('MP3') : failed.push('MP3'); }
   if (lyrics) { summary.lyrics?.ok ? sent.push('lirik') : failed.push('lirik'); }
-  const summaryLine = `RINGKASAN ${sent.length ? `terkirim: ${sent.join(', ')}` : 'tidak ada file terkirim'}${failed.length ? ` · gagal: ${failed.join(', ')}` : ''} · ${mb((summary.video?.sizeBytes || 0) + (summary.audio?.sizeBytes || 0))} MB total.`;
+  const storedFiles = [summary.video, summary.audio].filter(row => row?.blocked === 'send_limit' || row?.outboxPath).length;
+  const summaryLine = `RINGKASAN ${sent.length ? `terkirim: ${sent.join(', ')}` : 'tidak ada file terkirim'}${failed.length ? ` · gagal: ${failed.join(', ')}` : ''} · ${mb((summary.video?.sizeBytes || 0) + (summary.audio?.sizeBytes || 0))} MB total${storedFiles ? ` · ${storedFiles} file tersimpan di server (lihat .riwayat / .hapussemua)` : ''}.`;
   if (failed.length || progress) await notify(sendMessage, summaryLine);
   return { ...summary, titleHint, source, cleanSource: clean(source) };
 }

@@ -22,7 +22,8 @@ test('semua alat ada: laporan menyatakan siap tanpa menyebut rahasia', async () 
   assert.match(text, /KESIAPAN DOWNLOADER/);
   assert.match(text, /yt-dlp: 2025\.10\.14/);
   assert.match(text, /3 pengguna aktif/);
-  assert.match(text, /MP3 70 menit/, 'default batas MP3 70 menit harus terlihat');
+  assert.match(text, /MP3 maks 80 MB \(1440 menit\)/, 'default MP3: 80 MB, durasi bebas harus terlihat');
+  assert.match(text, /MP4 maks 180 MB/, 'default MP4 180 MB harus terlihat');
   assert.match(text, /kirim 50 MB/, 'batas kirim Telegram 50 MB harus dibedakan dari target 200 MB');
 });
 
@@ -51,14 +52,15 @@ test('flag hanya menampilkan NAMA variabel dan status terisi/kosong', async () =
 
 test('batas aktif ikut dilaporkan supaya kegagalan tidak misterius', async () => {
   const report = await mediaReadiness({
-    env: { MP3_MAX_DURATION_MIN: '25', DOWNLOAD_MAX_MB: '120', TELEGRAM_SEND_LIMIT_MB: '40', RESOURCE_MAX_QUEUED_JOBS: '3' },
+    env: { MP3_MAX_DURATION_MIN: '25', MP3_MAX_MB: '60', MP4_MAX_MB: '150', TELEGRAM_SEND_LIMIT_MB: '40', RESOURCE_MAX_QUEUED_JOBS: '3' },
     probeImpl: goodProbe,
   });
   const text = formatMediaReadiness(report);
   assert.match(text, /antrean maks 3/);
-  assert.match(text, /unduhan 120 MB/);
+  assert.match(text, /MP3 maks 60 MB \(25 menit\)/);
+  assert.match(text, /MP4 maks 150 MB/);
   assert.match(text, /kirim 40 MB/);
-  assert.match(text, /MP3 25 menit/);
+  assert.match(text, /\(25 menit\)/, 'durasi maksimal MP3 custom harus terbaca');
   assert.equal(report.limits.maxActiveJobs, 1, 'server 1 GB RAM: tetap satu worker');
 });
 

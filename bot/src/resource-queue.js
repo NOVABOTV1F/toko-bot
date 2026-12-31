@@ -27,8 +27,11 @@ export function getResourceLimits(env = process.env) {
     const parsed = Number(value);
     return Number.isInteger(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
   };
-  // Target file unduhan boleh sampai 200 MB, tetapi pengiriman Telegram tetap 50 MB.
+  // Target file unduhan mengikuti permintaan owner: MP3 maksimal 80 MB (tanpa batas durasi),
+  // MP4 maksimal 180 MB. Batas KIRIM Telegram Bot API tetap 50 MB (bukan batasan kode kami).
   const inputCeiling = smokeTest ? 8 : 200;
+  const audioCeiling = smokeTest ? 8 : 80;
+  const videoCeiling = smokeTest ? 8 : 180;
   return {
     smokeTest,
     maxInputBytes: number(env.MEDIA_MAX_INPUT_MB, smokeTest ? 8 : 80, 1, inputCeiling) * 1024 * 1024,
@@ -37,12 +40,21 @@ export function getResourceLimits(env = process.env) {
     maxActiveJobs: 1,
     maxQueuedJobs: number(env.RESOURCE_MAX_QUEUED_JOBS, 6, 1, 24),
     minFreeDiskBytes: number(env.MEDIA_MIN_FREE_DISK_MB, 180, 180, 2048) * 1024 * 1024,
-    // Batas durasi MP3 yang boleh diproses (menit), owner dapat mengubahnya.
-    maxAudioMinutes: number(env.MP3_MAX_DURATION_MIN, smokeTest ? 5 : 70, 1, 180),
-    // Target ukuran hasil unduhan (MB) dan batas kirim Telegram (MB).
-    maxDownloadMb: number(env.DOWNLOAD_MAX_MB, smokeTest ? 8 : 200, 1, inputCeiling),
-    maxDownloadBytes: number(env.DOWNLOAD_MAX_MB, smokeTest ? 8 : 200, 1, inputCeiling) * 1024 * 1024,
+    // Durasi MP3 bebas secara default (batas lama 70 menit dinaikkan jadi 24 jam);
+    // ukuran file 80 MB yang kini jadi penjaga utama. Owner tetap bisa membatasi via env.
+    maxAudioMinutes: number(env.MP3_MAX_DURATION_MIN, smokeTest ? 5 : 1440, 1, smokeTest ? 5 : 10080),
+    // Batas ukuran hasil per jenis (MB): MP3 <= 80, MP4 <= 180.
+    maxAudioMb: number(env.MP3_MAX_MB, audioCeiling, 1, audioCeiling),
+    maxAudioBytes: number(env.MP3_MAX_MB, audioCeiling, 1, audioCeiling) * 1024 * 1024,
+    maxVideoMb: number(env.MP4_MAX_MB, videoCeiling, 1, videoCeiling),
+    maxVideoBytes: number(env.MP4_MAX_MB, videoCeiling, 1, videoCeiling) * 1024 * 1024,
+    // Target ukuran hasil unduhan umum (MB) dan batas kirim Telegram (MB).
+    maxDownloadMb: number(env.DOWNLOAD_MAX_MB, smokeTest ? 8 : videoCeiling, 1, inputCeiling),
+    maxDownloadBytes: number(env.DOWNLOAD_MAX_MB, smokeTest ? 8 : videoCeiling, 1, inputCeiling) * 1024 * 1024,
     sendLimitMb: number(env.TELEGRAM_SEND_LIMIT_MB, 50, 1, 200),
+    // Target aman agar MP4 tetap bisa dikirim bot (di bawah 50 MB): kualitas diturunkan otomatis.
+    sendSafeMb: number(env.TELEGRAM_SEND_SAFE_MB, smokeTest ? 6 : 47, 1, 50),
+    sendSafeBytes: number(env.TELEGRAM_SEND_SAFE_MB, smokeTest ? 6 : 47, 1, 50) * 1024 * 1024,
     // Job biasa tidak boleh kelaparan karena job kecil terus datang (ms).
     starvationMs: number(env.RESOURCE_STARVATION_MS, 45_000, 5_000, 600_000),
   };
