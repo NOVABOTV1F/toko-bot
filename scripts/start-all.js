@@ -2,7 +2,7 @@ import './load-env.js';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { enabledServices } from './service-config.js';
+import { enabledServices, telegramStartupDiagnostics } from './service-config.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const children = [];
@@ -23,6 +23,7 @@ function stopAll(code = 0) {
 }
 
 const services = enabledServices(process.env);
+for (const diagnostic of telegramStartupDiagnostics(process.env)) console.warn(diagnostic);
 
 for (const [label, script] of services) {
   const child = spawn(process.execPath, [script], {

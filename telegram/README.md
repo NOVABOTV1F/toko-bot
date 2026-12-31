@@ -19,6 +19,10 @@ Poin loyalitas diberikan 1 per order yang selesai diaktifkan owner atau deposit 
 
 State pelanggan disimpan di `TELEGRAM_STORE_DATA_PATH` (default `data/telegram-store.json`) dan membutuhkan volume persisten serta satu proses writer. State Telegram terpisah dari website `data/store.json`; keduanya belum disatukan ke satu database. Bot mengirim panduan BotFather/WA setelah owner mengaktifkan order, tetapi token bot tidak dikumpulkan lewat chat dan provisioning/deployment otomatis belum tersedia. Simpan token pelanggan hanya lewat Environment/panel hosting HTTPS privat; jangan kirim token, QR pairing, kode, atau bukti sensitif ke channel publik. Nomor bantuan `SUPPORT_PHONE` tetap hanya support.
 
+## Jika bot owner diam
+
+`/menu`, `/start`, dan `/help` memang ditangani oleh agent owner, bukan bot toko. Kedua bot memakai token dan proses polling terpisah: `TELEGRAM_OWNER_BOT_TOKEN` untuk bot owner (pastikan token itu milik bot yang sedang kamu chat), `OWNER_CHAT_ID` harus cocok dengan ID akun Telegram owner, dan host Node/Pterodactyl harus memakai `TELEGRAM_MODE=polling`. Saat `npm start` dijalankan, log sekarang memberi tahu jika token/ID owner kosong atau mode webhook membuat polling tidak aktif. `HTTP 409` saat polling dapat terjadi jika ada proses polling lain atau webhook aktif untuk token yang sama; matikan duplikat dan pastikan webhook tidak aktif. Jangan kirim token atau isi file env di chat.
+
 ## Owner commands and WhatsApp pairing
 
 Owner-only inventory is managed in `@AccountStoreID_bot` with `/store-stock` to inspect stock and `/store-stock set <telegram|whatsapp> <free|standard|pro|ultra> <0–100000>` to change it. Updates are persisted atomically in the ignored runtime file `data/telegram-store-settings.json` with private file permissions; the configured value immediately affects customer catalog and new orders. Existing orders are not cancelled when stock is lowered. Keep the `data/` volume persistent. Owner order/deposit/transfer review commands remain explicit; the agent does not approve payments or perform provisioning on its own.
