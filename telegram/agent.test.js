@@ -59,6 +59,39 @@ test('Telegram /play sends status and watch/post media without an undefined send
   assert.equal(media.filter(([, payload]) => payload.method === 'sendAudio').length, 2);
 });
 
+test('Telegram downloader falls back to local yt-dlp when the online media service fails', async () => {
+  const media = [], sent = [], attempted = [];
+  const result = await handleTelegramUpdate(makeUpdate('/mp3 https://youtube.com/watch?v=example'), {
+    env: { OWNER_CHAT_ID: '11' },
+    mediaServices: {
+      getSourceMetadata: async () => ({ title: 'Fallback track' }),
+      downloadNazeMp3: async () => { attempted.push('online'); throw new Error('HTTP 503'); },
+      downloadLocalMp3: async () => { attempted.push('local'); return { buffer: Buffer.from('audio'), mime: 'audio/mpeg' }; },
+    },
+    sendMessage: async (...args) => sent.push(args),
+    sendMedia: async (...args) => media.push(args),
+  });
+  assert.deepEqual(attempted, ['online', 'local']);
+  assert.match(result.answer, /Selesai, media terkirim/);
+  assert.equal(media.length, 1);
+  assert.equal(media[0][1].method, 'sendAudio');
+});
+
+test('Telegram downloader reports both safe failure reasons if online and local downloaders fail', async () => {
+  const result = await handleTelegramUpdate(makeUpdate('/mp3 https://youtube.com/watch?v=example'), {
+    env: { OWNER_CHAT_ID: '11' },
+    mediaServices: {
+      getSourceMetadata: async () => ({ title: '' }),
+      downloadNazeMp3: async () => { throw new Error('HTTP 503 https://private.example/path?token=not-for-chat'); },
+      downloadLocalMp3: async () => { throw new Error('yt-dlp belum terpasang'); },
+    },
+    sendMessage: async () => {}, sendMedia: async () => {},
+  });
+  assert.match(result.answer, /Layanan online: HTTP 503 \[tautan disamarkan\]/);
+  assert.match(result.answer, /downloader lokal: yt-dlp belum terpasang/);
+  assert.doesNotMatch(result.answer, /private\.example|not-for-chat/);
+});
+
 test('Telegram /play remains private-owner-only and does not invoke media services for other chats', async () => {
   let invoked = 0, sent = 0;
   const result = await handleTelegramUpdate(makeUpdate('/play https://youtube.com/watch?v=example', { chatId: 12, userId: 12 }), {

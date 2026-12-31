@@ -100,6 +100,23 @@ async function sendFile(sendMedia, chatId, method, buffer, filename, mime, capti
   if (!sendMedia) throw new Error('Pengiriman media Telegram belum dikonfigurasi.');
   return sendMedia(chatId, { method, buffer, filename, mime, caption: String(caption || '').slice(0, 900), replyTo });
 }
+function downloadErrorReason(error) {
+  return String(error?.message || 'gagal')
+    .replace(/https?:\/\/\S+/gi, '[tautan disamarkan]')
+    .replace(/\b\d{8,10}:[A-Za-z0-9_-]{25,}\b/g, '[token disamarkan]')
+    .replace(/\b([A-Z0-9_]*(?:TOKEN|API[_-]?KEY|PASSWORD|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\s,;]+/gi, '$1=[disamarkan]')
+    .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+}
+async function downloadWithFallback(primary, fallback, kind) {
+  try { return await primary(); }
+  catch (primaryError) {
+    try { return await fallback(); }
+    catch (fallbackError) {
+      const online = downloadErrorReason(primaryError), local = downloadErrorReason(fallbackError);
+      throw new Error(`${kind} gagal. Layanan online: ${online}; downloader lokal: ${local}.`);
+    }
+  }
+}
 async function getExternalModules() {
   const [search, naze, local, images] = await Promise.all([
     import('../bot/src/public-search.js'), import('../bot/src/naze-api.js'), import('../bot/src/local-downloader.js'), import('../bot/src/free-image.js'),
@@ -176,10 +193,10 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
       const meta = await music.getSourceMetadata(arg,{fetchImpl});
       const failures = [];
       if (name !== 'mp3') {
-        try { const video = await mod.downloadNazeVideo(arg).catch(() => mod.downloadLocalVideo(arg)); await sendFile(sendMedia, chatId, 'sendVideo', video.buffer, 'video.mp4', video.mime || 'video/mp4', `${meta.title||'Video hasil unduh'}${meta.artist?` · ${meta.artist}`:''}. Pastikan kamu berhak menyimpan dan membagikannya.`, replyTo); }
+        try { const video = await downloadWithFallback(() => mod.downloadNazeVideo(arg), () => mod.downloadLocalVideo(arg), 'Unduhan video'); await sendFile(sendMedia, chatId, 'sendVideo', video.buffer, 'video.mp4', video.mime || 'video/mp4', `${meta.title||'Video hasil unduh'}${meta.artist?` · ${meta.artist}`:''}. Pastikan kamu berhak menyimpan dan membagikannya.`, replyTo); }
         catch (error) { failures.push({ reason: error }); }
       }
-      try { const audio = await mod.downloadNazeMp3(arg).catch(() => mod.downloadLocalMp3(arg)); await sendFile(sendMedia, chatId, 'sendAudio', audio.buffer, 'audio.mp3', audio.mime || 'audio/mpeg', `${meta.title||'Audio'}${meta.artist?` · ${meta.artist}`:''} · MP3 128 kbps.`, replyTo); }
+      try { const audio = await downloadWithFallback(() => mod.downloadNazeMp3(arg), () => mod.downloadLocalMp3(arg), 'Unduhan audio'); await sendFile(sendMedia, chatId, 'sendAudio', audio.buffer, 'audio.mp3', audio.mime || 'audio/mpeg', `${meta.title||'Audio'}${meta.artist?` · ${meta.artist}`:''} · MP3 128 kbps.`, replyTo); }
       catch (error) { failures.push({ reason: error }); }
       if (name === 'play') { const timed = await music.getTimedLyrics(arg,{fetchImpl}); if (timed.lrc) await sendFile(sendMedia,chatId,'sendDocument',Buffer.from(timed.lrc,'utf8'),`${timed.title||'lyrics'}.lrc`,'text/plain','Lirik bertimestamp.',replyTo); else await respond('Lirik bertimestamp: no lirik.'); }
       return failures.length ? `Selesai sebagian. ${failures.length} file gagal diunduh. ${failures.map(x=>x.reason?.message||'coba lagi').join(' ')}` : `Selesai, media terkirim.`;
