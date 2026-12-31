@@ -70,3 +70,70 @@ test('owner store approval and activation notify only through customer bot witho
   const activated=await handlePrivateTelegramUpdate({message:{...ownerMessage,message_id:6,text:`/store-activate-order ${order.id}`}},{env,fetchImpl,sendMessage:async(id,text)=>replies.push({id,text})});
   assert.match(activated.answer,/aktif_manual/);assert.equal(customerMessages.length,2);assert.match(customerMessages[1].body.text,/@BotFather/);assert.match(customerMessages[1].body.text,/jangan kirim ke chat/);assert.doesNotMatch(customerMessages[1].body.text,/TELEGRAM_STORE_BOT_TOKEN/);
 });
+
+test('private owner status probes only local web health and does not reveal env secrets', async () => {
+  const calls = [];
+  const result = await handlePrivateTelegramUpdate(update('/status'), {
+    env: { OWNER_CHAT_ID: '11', PORT: '28131', API_KEY: 'secret-must-not-appear' },
+    fetchImpl: async url => { calls.push(String(url)); return { ok: true, status: 200, json: async () => ({ ok: true }) }; },
+  });
+  assert.deepEqual(calls, ['http://127.0.0.1:28131/api/health']);
+  assert.match(result.answer, /Web API: terjangkau/);
+  assert.match(result.answer, /RAM proses agent/);
+  assert.doesNotMatch(result.answer, /secret-must-not-appear|API_KEY/);
+  assert.match(result.answer, /tidak menguji Telegram polling/);
+});
+
+test('WhatsApp media access listing hides phone numbers and requires explicit owner confirmation to revoke/restore', async t => {
+  const fs = await import('node:fs/promises'); const os = await import('node:os'); const path = await import('node:path');
+  const { registerWhatsAppMediaUser, isWhatsAppMediaUserActive } = await import('../bot/src/whatsapp-registration.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nila-owner-wa-access-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const phone = '6281234567890', user = await registerWhatsAppMediaUser(phone, { root });
+  const env = { OWNER_CHAT_ID: '11' };
+  const listing = await handlePrivateTelegramUpdate(update('/wa-users'), { env, registrationRoot: root });
+  assert.match(listing.answer, new RegExp(user.id));
+  assert.doesNotMatch(listing.answer, new RegExp(phone));
+  const prompt = await handlePrivateTelegramUpdate(update(`/wa-revoke ${user.id}`), { env, registrationRoot: root });
+  assert.match(prompt.answer, /Konfirmasi pencabutan/);
+  assert.equal(await isWhatsAppMediaUserActive(phone, { root }), true);
+  const revoked = await handlePrivateTelegramUpdate(update(`/wa-confirm ${user.id}`), { env, registrationRoot: root });
+  assert.match(revoked.answer, /akses media ID .* sekarang revoked/);
+  assert.equal(await isWhatsAppMediaUserActive(phone, { root }), false);
+  await handlePrivateTelegramUpdate(update(`/wa-restore ${user.id}`), { env, registrationRoot: root });
+  const restored = await handlePrivateTelegramUpdate(update(`/wa-confirm ${user.id}`), { env, registrationRoot: root });
+  assert.match(restored.answer, /sekarang active/);
+  assert.equal(await isWhatsAppMediaUserActive(phone, { root }), true);
+});
+
+test('owner-only customer AI settings can be toggled and limited from the private agent', async t => {
+  const fs = await import('node:fs/promises'); const os = await import('node:os'); const path = await import('node:path');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lina-owner-ai-settings-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const options = { env: { OWNER_CHAT_ID: '11', CUSTOMER_AI_ENABLED: '1', CUSTOMER_AI_DAILY_LIMIT: '5' }, customerAIPolicyRoot: root };
+  const status = await handlePrivateTelegramUpdate(update('/customer-ai'), options);
+  assert.match(status.answer, /aktif.*5 permintaan/);
+  const limited = await handlePrivateTelegramUpdate(update('/customer-ai limit 3'), options);
+  assert.match(limited.answer, /3 permintaan/);
+  const off = await handlePrivateTelegramUpdate(update('/customer-ai off'), options);
+  assert.match(off.answer, /nonaktif.*3 permintaan/);
+  const blocked = await handlePrivateTelegramUpdate(update('/customer-ai limit 21'), options);
+  assert.match(blocked.answer, /tidak berubah/);
+  const stored = await fs.readFile(path.join(root, 'data/customer-ai/usage.json'), 'utf8');
+  assert.doesNotMatch(stored, /OWNER_CHAT_ID|TELEGRAM|API_KEY/);
+});
+
+test('owner code-agent commands are private-owner scoped and expose safe workflow rules', async t => {
+  const fs = await import('node:fs/promises'); const os = await import('node:os'); const path = await import('node:path');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lina-owner-code-'));
+  await fs.mkdir(path.join(root, 'telegram'), { recursive: true });
+  await fs.writeFile(path.join(root, 'telegram/agent.js'), 'export const ok = true;\n');
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const denied = await handlePrivateTelegramUpdate(update('/code-files', { chatId: 12 }), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root });
+  assert.equal(denied.ignored, true);
+  const listed = await handlePrivateTelegramUpdate(update('/code-files'), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root });
+  assert.match(listed.answer, /telegram\/agent.js/);
+  const help = await handlePrivateTelegramUpdate(update('/code-help'), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root });
+  assert.match(help.answer, /backup otomatis/);
+  assert.match(help.answer, /Tidak ada shell bebas/);
+});
