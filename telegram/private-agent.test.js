@@ -4,13 +4,40 @@ import { handlePrivateTelegramUpdate } from './private-agent.js';
 
 const update = (text, { chatId = 11, type = 'private', userId = chatId } = {}) => ({ message: { text, chat: { id: chatId, type }, from: { id: userId }, message_id: 7 } });
 
-test('private Telegram agent ignores all non-owner chats and groups without external calls', async () => {
-  let sent = 0, core = 0;
-  for (const event of [update('/keys', { chatId: 12 }), update('/keys', { chatId: -100, type: 'supergroup', userId: 11 })]) {
-    const result = await handlePrivateTelegramUpdate(event, { env: { OWNER_CHAT_ID: '11' }, sendMessage: () => { sent++; }, coreHandler: () => { core++; } });
-    assert.equal(result.ignored, true);
-  }
-  assert.equal(sent, 0); assert.equal(core, 0);
+test('private Telegram agent menolak non-owner: chat biasa diam, perintah diarahkan ke bot toko tanpa membocorkan ID owner', async () => {
+  const sends = [];
+  const options = extra => ({
+    env: { OWNER_CHAT_ID: '11' },
+    sendMessage: (chatId, text) => { sends.push({ chatId: String(chatId), text }); },
+    coreHandler: () => { throw new Error('coreHandler tidak boleh dipanggil untuk non-owner'); },
+    ...extra,
+  });
+  // Chat biasa dari orang asing: diam total, tanpa panggilan keluar.
+  const plain = await handlePrivateTelegramUpdate(update('halo kak', { chatId: 1201 }), options());
+  assert.equal(plain.ignored, true); assert.equal(sends.length, 0);
+  // Grup: selalu diam, walaupun isinya perintah.
+  const group = await handlePrivateTelegramUpdate(update('/keys', { chatId: -100, type: 'supergroup', userId: 11 }), options());
+  assert.equal(group.ignored, true); assert.equal(sends.length, 0);
+  // Non-owner yang mencoba perintah tetap diberi petunjuk (bot tidak "diem total"), cukup sekali per 5 menit.
+  const hint = await handlePrivateTelegramUpdate(update('/keys', { chatId: 1202 }), options());
+  assert.equal(hint.ignored, false); assert.equal(hint.reason, 'private-boundary-hint');
+  assert.equal(sends.length, 1);
+  assert.doesNotMatch(sends[0].text, /\b11\b/, 'ID owner tidak boleh muncul di petunjuk');
+  assert.match(sends[0].text, /bot toko/);
+  const again = await handlePrivateTelegramUpdate(update('/keys', { chatId: 1202 }), options());
+  assert.equal(again.reason, 'hint-throttled'); assert.equal(sends.length, 1);
+});
+
+test('bot owner menjelaskan konfigurasi OWNER_CHAT_ID kosong tanpa menampilkan nilai rahasia', async () => {
+  const sends = [];
+  const result = await handlePrivateTelegramUpdate(update('/menu', { chatId: 1203 }), {
+    env: { OWNER_CHAT_ID: '', TELEGRAM_STORE_BOT_USERNAME: 'NILADIGITAL_bot' },
+    sendMessage: (chatId, text) => { sends.push(text); },
+    coreHandler: () => { throw new Error('agent inti tidak boleh jalan tanpa OWNER_CHAT_ID'); },
+  });
+  assert.equal(result.ignored, false);
+  assert.match(sends[0], /OWNER_CHAT_ID/);
+  assert.match(sends[0], /NILADIGITAL_bot/);
 });
 
 test('owner key list uses v1/v2/v3 aliases but never prints values', async () => {
@@ -131,8 +158,9 @@ test('owner code-agent commands are private-owner scoped and expose safe workflo
   await fs.mkdir(path.join(root, 'telegram'), { recursive: true });
   await fs.writeFile(path.join(root, 'telegram/agent.js'), 'export const ok = true;\n');
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const denied = await handlePrivateTelegramUpdate(update('/code-files', { chatId: 12 }), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root });
-  assert.equal(denied.ignored, true);
+  const denied = await handlePrivateTelegramUpdate(update('/code-files', { chatId: 12 }), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root, sendMessage: async () => {} });
+  assert.ok(!denied.answer, 'non-owner tidak boleh mendapat isi source code');
+  assert.ok(denied.ignored || denied.reason === 'hint-throttled' || denied.reason === 'private-boundary-hint', `alasan penolkan harus jelas: ${denied.reason}`);
   const listed = await handlePrivateTelegramUpdate(update('/code-files'), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root });
   assert.match(listed.answer, /telegram\/agent.js/);
   const help = await handlePrivateTelegramUpdate(update('/code-help'), { env: { OWNER_CHAT_ID: '11' }, ownerCodeRoot: root });

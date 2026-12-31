@@ -75,6 +75,9 @@ export function pollingSettings(env = process.env) {
     // Setelah kegagalan beruntun ini, poller turun ke short-poll (tanpa socket panjang).
     degradeAfterFailures: clampInt(env.TELEGRAM_POLL_DEGRADE_AFTER, 1, 20, 3),
     heartbeatMs: clampInt(env.TELEGRAM_POLL_HEARTBEAT_MS, 30_000, 3_600_000, 300_000),
+    // Jeda saat token ditolak (401/404). Poller tetap hidup supaya proses lain tidak ikut mati.
+    fatalRetryMs: clampInt(env.TELEGRAM_POLL_FATAL_RETRY_MS, 5_000, 900_000, 60_000),
+    exitOnAuthFailure: truthy(env.TELEGRAM_POLL_EXIT_ON_AUTH_FAILURE, false),
     deleteWebhookOnStart: truthy(env.TELEGRAM_DELETE_WEBHOOK_ON_START, true),
     verifyTokenOnStart: truthy(env.TELEGRAM_VERIFY_TOKEN_ON_START, true),
   };
@@ -107,7 +110,7 @@ export function createTelegramPoller({
     name, startedAt: null, running: false, okPolls: 0, emptyPolls: 0, updateCount: 0,
     handlerErrors: 0, consecutiveFailures: 0, totalFailures: 0,
     lastErrorKind: '', lastErrorCode: '', lastHttpStatus: 0, lastTelegramErrorCode: 0,
-    lastSuccessAt: null, shortPollMode: false, nextRetryInMs: 0, verifiedUsername: '',
+    lastSuccessAt: null, shortPollMode: false, nextRetryInMs: 0, verifiedUsername: '', authRejects: 0,
   };
   const log = (level, line) => {
     const line80 = `telegram-${name}: ${line}`;
@@ -144,8 +147,11 @@ export function createTelegramPoller({
         const { response, data } = await call('getMe', {}, 20_000);
         if (response.status === 401 || response.status === 404) {
           stats.lastHttpStatus = response.status;
-          log('error', `token ditolak Telegram (HTTP ${response.status}); periksa TELEGRAM_BOT_TOKEN/TELEGRAM_STORE_BOT_TOKEN di linadigital.env tanpa menempelkannya ke chat.`);
-          return false;
+          stats.authRejects += 1;
+          log('error', `getMe ditolak Telegram (HTTP ${response.status}); periksa TELEGRAM_OWNER_BOT_TOKEN/TELEGRAM_STORE_BOT_TOKEN di linadigital.env tanpa menempelkannya ke chat.`);
+          // Jangan keluar diam-diam: lanjut ke getUpdates agar penyebabnya tetap tercatat di log.
+          if (settings.exitOnAuthFailure) return false;
+          return true;
         }
         if (data?.ok) {
           stats.verifiedUsername = String(data.result?.username || '').replace(/[^A-Za-z0-9_]/g, '').slice(0, 64);
@@ -204,8 +210,17 @@ export function createTelegramPoller({
         }
         if (response.status === 401 || response.status === 404) {
           stats.lastHttpStatus = response.status;
-          log('error', `token ditolak Telegram (HTTP ${response.status}); polling dihentikan supaya tidak membanjiri API. Perbaiki konfigurasi token lalu restart.`);
-          break;
+          stats.authRejects += 1;
+          if (settings.exitOnAuthFailure) {
+            log('error', `token ditolak Telegram (HTTP ${response.status}); TELEGRAM_POLL_EXIT_ON_AUTH_FAILURE aktif sehingga polling dihentikan.`);
+            break;
+          }
+          stats.nextRetryInMs = settings.fatalRetryMs;
+          if (stats.authRejects === 1 || stats.authRejects % 10 === 0) {
+            log('error', `token ditolak Telegram (HTTP ${response.status}); nama bot/username tidak diterima. Periksa TELEGRAM_OWNER_BOT_TOKEN atau TELEGRAM_STORE_BOT_TOKEN di linadigital.env (jangan tempel ke chat). Coba ulang tiap ${Math.round(settings.fatalRetryMs / 1000)}s, percobaan ke-${stats.authRejects}.`);
+          }
+          await wait(settings.fatalRetryMs);
+          continue;
         }
         if (data?.ok === false) {
           stats.lastTelegramErrorCode = Number(data.error_code || 0);

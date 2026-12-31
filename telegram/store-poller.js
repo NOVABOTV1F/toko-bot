@@ -27,7 +27,10 @@ process.on('unhandledRejection', (reason) => {
   console.error(`[telegram-store] rejection tak tertangkap (proses tetap hidup): ${text}`);
 });
 
-startStoreTelegramPolling().catch((error) => {
+startStoreTelegramPolling().then(() => {
+  console.error('[telegram-store] loop polling selesai tak terduga; proses keluar (code 1) supaya start-all memulai ulang service ini saja.');
+  process.exit(1);
+}).catch((error) => {
   console.error(`[telegram-store] polling berhenti: ${String(error?.message || 'unknown').replace(/\b\d{8,10}:[A-Za-z0-9_-]{25,}\b/g, '[token disamarkan]').slice(0, 300)}`);
   process.exit(1);
 });

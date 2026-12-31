@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { startPrivateTelegramPolling } from './private-agent.js';
+import { startPrivateTelegramPolling, getPrivateTelegramPoller } from './private-agent.js';
 import { resetPollerRegistry } from './poller-registry.js';
 
 const TOKEN = '123456789:AAOwnerPOLLtokenValueSECRET';
@@ -46,6 +46,7 @@ test('poller owner memakai loop tahan jaringan dan tidak pernah menulis token ke
       OWNER_CHAT_ID: OWNER,
       POLLER_STATUS_ENABLED: '0',
       TELEGRAM_POLL_HEARTBEAT_MS: '3600000',
+      TELEGRAM_POLL_EXIT_ON_AUTH_FAILURE: '1',
     },
     fetchImpl: impl,
     logger,
@@ -58,6 +59,41 @@ test('poller owner memakai loop tahan jaringan dan tidak pernah menulis token ke
   const text = logs.join('\n');
   assert.ok(!text.includes(TOKEN), 'token tidak boleh muncul di log');
   assert.match(text, /token ditolak Telegram \(HTTP 401\)/);
+});
+
+test('default owner poller: 401 tidak membuat proses keluar, poller dihentikan eksternal', async () => {
+  resetPollerRegistry();
+  const logs = [];
+  const logger = { info: m => logs.push(String(m)), warn: m => logs.push(String(m)), error: m => logs.push(String(m)), log: m => logs.push(String(m)) };
+  let rejects = 0;
+  const impl = async (url, init = {}) => {
+    const method = String(url).replace(/.*\/bot[^/]*\//, '');
+    if (method === 'getMe') return { ok: true, status: 200, json: async () => ({ ok: true, result: { username: 'AccountStoreID_bot' } }) };
+    if (method === 'deleteWebhook') return { ok: true, status: 200, json: async () => ({ ok: true, result: true }) };
+    if (method === 'getUpdates') {
+      rejects += 1;
+      if (rejects >= 3) getPrivateTelegramPoller().stop().catch(() => {});
+      return { ok: false, status: 401, json: async () => ({ ok: false, error_code: 401, description: 'Unauthorized' }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: {} }) };
+  };
+  const stats = await startPrivateTelegramPolling({
+    env: {
+      TELEGRAM_OWNER_BOT_TOKEN: TOKEN,
+      OWNER_CHAT_ID: OWNER,
+      POLLER_STATUS_ENABLED: '0',
+      TELEGRAM_POLL_FATAL_RETRY_MS: '5000',
+      TELEGRAM_POLL_HEARTBEAT_MS: '3600000',
+    },
+    fetchImpl: impl,
+    logger,
+  });
+  assert.equal(rejects, 3, 'poller tetap mencoba walau token ditolak');
+  assert.equal(stats.authRejects, 3);
+  assert.equal(stats.running, false, 'berhenti hanya karena dihentikan eksternal');
+  const text = logs.join('\n');
+  assert.ok(!text.includes(TOKEN), 'token tetap tidak boleh muncul di log');
+  assert.match(text, /Coba ulang tiap 5s/);
 });
 
 test('update owner diteruskan ke agent dan offset naik', async () => {
@@ -83,7 +119,7 @@ test('update owner diteruskan ke agent dan offset naik', async () => {
   };
   const ok = (result, offset) => ({ ok: true, status: 200, json: async () => ({ ok: true, result }) });
   const stats = await startPrivateTelegramPolling({
-    env: { TELEGRAM_OWNER_BOT_TOKEN: TOKEN, OWNER_CHAT_ID: OWNER, POLLER_STATUS_ENABLED: '0', TELEGRAM_POLL_HEARTBEAT_MS: '3600000' },
+    env: { TELEGRAM_OWNER_BOT_TOKEN: TOKEN, OWNER_CHAT_ID: OWNER, POLLER_STATUS_ENABLED: '0', TELEGRAM_POLL_HEARTBEAT_MS: '3600000', TELEGRAM_POLL_EXIT_ON_AUTH_FAILURE: '1' },
     fetchImpl: impl,
     logger: { info() {}, warn() {}, error() {}, log() {} },
   });

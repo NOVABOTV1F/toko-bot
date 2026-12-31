@@ -152,16 +152,41 @@ test('HTTP 429 menghormati retry_after Telegram', async () => {
   assert.match(log.lines.join('\n'), /rate limit Telegram 429; jeda nyata 7s/);
 });
 
-test('token ditolak (HTTP 401) menghentikan poller tanpa spam retry', async () => {
+test('TELEGRAM_POLL_EXIT_ON_AUTH_FAILURE=1 menghentikan poller saat token ditolak', async () => {
   const scripts = [
     jsonResponse({ ok: true, result: { username: 'bot' } }),
     jsonResponse({ ok: true, result: true }),
     jsonResponse({ ok: false, error_code: 401, description: 'Unauthorized' }, 401),
     jsonResponse({ ok: true, result: [] }),
   ];
-  const { poller, calls, log } = scriptedPoller({ scripts });
+  const { poller, calls, log } = scriptedPoller({ scripts, env: { TELEGRAM_POLL_EXIT_ON_AUTH_FAILURE: '1' } });
   await poller.start();
-  assert.equal(calls.filter(c => c.method === 'getUpdates').length, 1, 'tidak ada loop retry tanpa batas');
+  assert.equal(calls.filter(c => c.method === 'getUpdates').length, 1, 'jalur exit: tidak ada retry sama sekali');
   assert.match(log.lines.join('\n'), /token ditolak Telegram \(HTTP 401\)/);
   assert.equal(poller.getStats().running, false);
+});
+
+test('default: token ditolak TIDAK membunuh poller (biar start-all tidak mematikan service lain)', async () => {
+  const seenStatus = [];
+  const scripts = [
+    jsonResponse({ ok: true, result: { username: 'bot' } }),
+    jsonResponse({ ok: true, result: true }),
+    jsonResponse({ ok: false, error_code: 401, description: 'Unauthorized' }, 401),
+    jsonResponse({ ok: false, error_code: 401, description: 'Unauthorized' }, 401),
+    method => { seenStatus.push('rejected'); return jsonResponse({ ok: true, result: [] }); },
+  ];
+  const { poller, calls, log } = scriptedPoller({
+    scripts,
+    env: { TELEGRAM_POLL_FATAL_RETRY_MS: '5000' },
+  });
+  // Harness berhenti otomatis saat skrip habis; loop harus tetap hidup sampai saat itu.
+  await poller.start();
+  const stats = poller.getStats();
+  const authAttempts = calls.filter(c => c.method === 'getUpdates').length;
+  assert.equal(authAttempts, 4, `2x ditolak lalu lanjut coba lagi (cobaan seharusnya 4, nyata: ${authAttempts})`);
+  assert.equal(stats.authRejects, 2, `dua penolakan token harus tercatat: ${stats.authRejects}`);
+  assert.equal(stats.running, false, 'berhenti hanya karena dihentikan harness, bukan karena 401');
+  assert.match(log.lines.join('\n'), /token ditolak Telegram \(HTTP 401\)/);
+  assert.match(log.lines.join('\n'), /Coba ulang tiap 5s/);
+  assert.deepEqual(seenStatus, ['rejected'], 'setelah 401 poller tetap request lagi dan pulih');
 });

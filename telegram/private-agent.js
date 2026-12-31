@@ -1,6 +1,9 @@
 import { aiKeySpec, listAIKeySlots } from '../bot/src/private-keys.js';
 import { handleTelegramUpdate, sendTelegramMedia, sendTelegramMessage } from './agent.js';
-import { adminStoreLists, getAvailableStoreStock, moneyIDR, reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, setStoreStock, storeOrderInfo, STORE_PLANS, STORE_TIERS } from './store-state.js';
+import { addStoreBalance, adminStoreLists, getAvailableStoreStock, moneyIDR, reviewStoreDeposit, reviewStoreOrder, reviewStoreTransfer, setStoreStock, storeOrderInfo, STORE_PLANS, STORE_TIERS } from './store-state.js';
+import { queueStatusReport } from '../bot/src/queue-report.js';
+import { parseCommand } from './command-text.js';
+import { mediaReadiness, formatMediaReadiness } from '../bot/src/media-readiness.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,8 +20,9 @@ const pendingCodeRollback = new Map();
 let activeOwnerPoller = null;
 
 function commandParts(text) {
-  const match = String(text || '').trim().match(/^[./]([a-zA-Z0-9_+.-]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
-  return match ? { name: match[1].toLowerCase(), args: (match[2] || '').trim() } : null;
+  // Prefix "/.", saja dulu; "!menu" dianggap teks biasa sehingga bot terlihat diem.
+  const parsed = parseCommand(text);
+  return parsed ? { name: parsed.name, args: parsed.args } : null;
 }
 function providerSlots(env) {
   return listAIKeySlots(env).map(provider => `${provider.code} ${provider.label}:\n${provider.slots.map(slot => `  ${slot.slotId}${slot.active ? '*' : ''} (${slot.env}): ${slot.configured ? 'terpasang' : 'kosong'}`).join('\n')}`).join('\n');
@@ -76,7 +80,7 @@ async function storeAdminCommand(command, message, { env, sendMessage, fetchImpl
   if(!result.changed)return reply(message.chat.id,`${item.id} tidak berubah. Status: ${item.status}.`,message,sendMessage);
   let notice='';
   if(kind==='order') {
-    if(verb==='approve') notice=`Order ${item.id} telah disetujui owner. Cek menu Bot Saya untuk status pemasangan. Pembayaran sudah ditinjau manual.`;
+    if(verb==='approve') notice=`Order ${item.id} telah disetujui owner (pembayaran ditinjau manual). Status pemasangan: BELUM otomatis, provisioning bot customer belum tersedia; tim akan menghubungimu untuk pasang token/pairing lewat kanal aman.`;
     else if(verb==='activate') notice=`Order ${item.id} sudah diaktifkan manual.\n\n${setupGuide(item)}`;
     else notice=`Order ${item.id} ditolak owner. Jika kamu sudah mentransfer, hubungi support untuk tindak lanjut/refund manual.`;
   } else if(kind==='deposit') notice=verb==='approve'?`Deposit ${item.id} terverifikasi manual. Saldo bertambah ${moneyIDR(item.amountIDR)} dan kamu mendapat 1 poin loyalitas.`:`Deposit ${item.id} ditolak. Saldo belum bertambah.`;
@@ -96,12 +100,51 @@ async function reply(chatId, text, message, sendMessage) {
  * reaches the general-purpose agent. Group messages and other users are ignored.
  * Key values are never accepted in chat; this wrapper only gives secure env names.
  */
+// Hint privat diberi jeda per chat supaya tidak spam, tapi bot tetap kelihatan hidup.
+const privateHints = new Map();
+const HINT_INTERVAL_MS = 5 * 60 * 1000;
+async function hintOnce(chatId, text, sendMessage, mark = {}) {
+  const key = String(chatId);
+  const last = privateHints.get(key) || 0;
+  const nowMs = Number(typeof mark.now === 'function' ? mark.now() : Date.now());
+  if (nowMs - last < HINT_INTERVAL_MS) return { ignored: true, reason: 'hint-throttled' };
+  privateHints.set(key, nowMs);
+  if (privateHints.size > 500) privateHints.delete([...privateHints.keys()][0]);
+  const store = String(mark.storeUsername || '').replace(/[^A-Za-z0-9_]/g, '');
+  const body = store ? `${text}\n\nBot toko: @${store}` : text;
+  try {
+    if (typeof sendMessage === 'function') await sendMessage(key, body, {});
+  } catch (error) {
+    loggerlessWarn(mark.logger, `hint privat gagal dikirim: ${String(error?.message || error).slice(0, 120)}`);
+  }
+  return { ignored: false, reason: 'private-boundary-hint' };
+}
+const loggerlessWarn = (logger, line) => { if (typeof logger?.warn === 'function') logger.warn(line); };
+
 export async function handlePrivateTelegramUpdate(update, options = {}) {
-  const { env = process.env, sendMessage, sendMedia, fetchImpl = fetch, now, coreHandler = handleTelegramUpdate, registrationRoot = PROJECT_ROOT, ownerCodeRoot = PROJECT_ROOT, customerAIPolicyRoot = PROJECT_ROOT } = options;
+  const { env = process.env, sendMessage, sendMedia, fetchImpl = fetch, now, coreHandler = handleTelegramUpdate, registrationRoot = PROJECT_ROOT, ownerCodeRoot = PROJECT_ROOT, customerAIPolicyRoot = PROJECT_ROOT, logger = console } = options;
   const message = update?.message;
-  if (!message?.chat || message.chat.type !== 'private') return { ignored: true };
+  if (!message?.chat) return { ignored: true };
   const ownerId = String(env.OWNER_CHAT_ID || '');
-  if (!ownerId || String(message.chat.id) !== ownerId || (message.from && String(message.from.id) !== ownerId)) return { ignored: true };
+  if (message.chat.type !== 'private') {
+    // Bot owner memang tidak menjawab di grup; dicatat supaya tidak disalahpahami "diem total".
+    logger?.debug?.('[telegram-owner] pesan diabaikan: bukan chat privat (desain owner-only).');
+    return { ignored: true, reason: 'not-private' };
+  }
+  if (!ownerId) {
+    logger?.error?.('[telegram-owner] OWNER_CHAT_ID kosong: bot owner menolak semua chat. Isi OWNER_CHAT_ID di linadigital.env lalu restart penuh.');
+    return hintOnce(message.chat.id, 'Bot owner belum dikonfigurasi: OWNER_CHAT_ID di server kosong, jadi semua chat ditolak.\n\nUntuk beli bot, pakai bot toko dan kirim /menu.', sendMessage, { now, storeUsername: env.TELEGRAM_STORE_BOT_USERNAME || '', logger });
+  }
+  if (String(message.chat.id) !== ownerId || (message.from && String(message.from.id) !== ownerId)) {
+    const tryingCommand = Boolean(parseCommand(String(message.text || message.caption || '')));
+    if (!tryingCommand) {
+      // Chat biasa dari orang asing tetap didiamkan (tanpa panggilan keluar), sesuai desain owner-only.
+      logger?.debug?.('[telegram-owner] chat privat bukan owner: diabaikan tanpa balasan.');
+      return { ignored: true, reason: 'not-owner' };
+    }
+    logger?.debug?.('[telegram-owner] perintah dari non-owner: dijawab dengan petunjuk bot toko.');
+    return hintOnce(message.chat.id, 'Bot ini agent privat owner, jadi hanya owner yang terdaftar yang bisa memakai perintahnya.\n\nKalau kamu mau beli bot, buka bot toko lalu kirim /menu (atau !menu / .menu).', sendMessage, { now, storeUsername: env.TELEGRAM_STORE_BOT_USERNAME || '', logger });
+  }
 
   const sourceText = String(message.text || message.caption || '').slice(0, 12000);
   const command = commandParts(sourceText);
@@ -188,7 +231,7 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
         return reply(message.chat.id, `Pengaturan pelanggan tersimpan: ${settings.enabled ? 'aktif' : 'nonaktif'} · ${settings.dailyLimit} permintaan per user per hari.`, message, sendMessage);
       } catch (error) { return reply(message.chat.id, `Pengaturan AI pelanggan tidak berubah: ${error.message || 'gagal menyimpan.'}`, message, sendMessage); }
     }
-    if (name === 'capabilities') return reply(message.chat.id, 'KEMAMPUAN AGENT OWNER PRIVAT\nAI chat: /ai; provider v1 Gemini, v2 Groq, v3 OpenRouter hanya backend. Riset: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (tergantung tool/koneksi/konfigurasi). Utilitas dan game: /ping, /status, /infocuaca, /artikan, /kamus, /math, game lokal. Owner: stok dan tinjau order/deposit/transfer toko; akses media WA; kebijakan AI pelanggan. Code-agent: baca source aman dan usulkan patch satu file; perubahan baru berlaku setelah konfirmasi eksplisit, backup, dan tes, dengan rollback jika tes gagal. Batas: hanya DM owner, tanpa shell bebas, deploy/push/restart otomatis, atau akses panel provider. Aktivasi order belum memasang bot otomatis. Jangan kirim secret lewat chat.', message, sendMessage);
+    if (name === 'capabilities') return reply(message.chat.id, 'KEMAMPUAN AGENT OWNER PRIVAT\nAI chat: /ai; provider v1 Gemini, v2 Groq, v3 OpenRouter hanya backend. Riset: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (tergantung tool/koneksi/konfigurasi). Utilitas dan game: /ping, /status, /infocuaca, /artikan, /kamus, /math, game lokal. Owner: stok dan tinjau order/deposit/transfer toko (/store-stock, /store-orders, /acc, /dld, /store-approve-order, /store-reject-order, /store-activate-order), tambah saldo manual /addsaldo (maks Rp1.000.000, hanya user yang pernah /start), akses media WA, kebijakan AI pelanggan, status antrean /antrean, dan diagnostik downloader /mediacek. Approved order BELUM berarti bot customer terpasang: provisioning otomatis belum tersedia. Code-agent: baca source aman dan usulkan patch satu file; perubahan baru berlaku setelah konfirmasi eksplisit, backup, dan tes, dengan rollback jika tes gagal. Batas: hanya DM owner, tanpa shell bebas, deploy/push/restart otomatis, atau akses panel provider. Aktivasi order belum memasang bot otomatis. Jangan kirim secret lewat chat.', message, sendMessage);
     if (name === 'code-help') return reply(message.chat.id, 'Code-agent owner-only: /code-files, /code-read <path>, /code-fix <path> <bug/perubahan>, /code-show <ID>, /code-apply <ID>, /code-rollback <backupID> lalu /code-confirm-rollback <backupID>, /code-audit. Source aman yang dibaca /code-fix dikirim ke AI owner setelah pola rahasia disamarkan. Patch satu file source pada satu waktu, hanya project root, backup otomatis, test otomatis, rollback jika test gagal. Test file, env/secret, package/dependency, database/media/auth tidak bisa diedit. Tidak ada shell bebas, deploy, commit, push, atau restart otomatis.', message, sendMessage);
     if (name === 'code-files') {
       try { const files = await listEditableProjectFiles({ root: ownerCodeRoot }); return reply(message.chat.id, `Source yang bisa dipilih (${files.length} terdaftar):\n${files.join('\n')}\n\nTest file boleh dibaca, tidak bisa diedit.`, message, sendMessage); }
@@ -273,8 +316,48 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
         return reply(message.chat.id, `${result.changed ? 'Selesai' : 'Tidak ada perubahan'}: akses media ID ${result.id} sekarang ${result.status}.`, message, sendMessage);
       } catch (error) { return reply(message.chat.id, error.message || 'Perubahan akses gagal.', message, sendMessage); }
     }
+    if (name === 'addsaldo') {
+      const parts = args.split(/\s+/).filter(Boolean);
+      if (parts.length < 2) return reply(message.chat.id, 'Format: /addsaldo <ID Telegram user> <nominal> [alasan]\nContoh: /addsaldo 123456789 25000 bonus event\nCatatan: memakai "/addsaldo" karena Telegram tidak menerima tanda "+" pada nama perintah (bukan /+saldo). Maksimal Rp1.000.000 per perintah, hanya untuk user yang pernah mengirim /start ke bot toko.', message, sendMessage);
+      try {
+        const result = await addStoreBalance(parts[0], parts[1], ownerId, { env, reason: parts.slice(2).join(' ') });
+        await sendCustomerNotice(env, result.userId, `Saldo kamu ditambah ${moneyIDR(result.added)} oleh owner. Saldo sekarang ${moneyIDR(result.balance)}.`, fetchImpl);
+        return reply(message.chat.id, `Saldo ${result.userId}: ${moneyIDR(result.previous)} → ${moneyIDR(result.balance)} (+${moneyIDR(result.added)}).\nAlasan: ${result.note}\nRef ledger: ${result.ref} (tertulis di auditLog).`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, `Saldo tidak diubah: ${error.message || 'gagal.'}`, message, sendMessage); }
+    }
+    if (name === 'antrean' || name === 'queue' || name === 'antrian') {
+      try { return reply(message.chat.id, `STATUS ANTREAN JOB BERAT\n\n${await queueStatusReport({ env })}`, message, sendMessage); }
+      catch (error) { return reply(message.chat.id, `Status antrean tidak terbaca: ${error.message || 'gagal.'}`, message, sendMessage); }
+    }
+    if (name === 'mediacek' || name === 'cekmedia') {
+      try {
+        const report = await mediaReadiness({ env });
+        return reply(message.chat.id, `${formatMediaReadiness(report)}\n\nCatatan: diagnostik ini hanya membaca ketersediaan tool/limit, tidak mengirim token atau isi environment.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, `Diagnostik media gagal: ${error.message || 'gagal.'}`, message, sendMessage); }
+    }
+    if (name === 'acc' || name === 'dld') {
+      if (!args) {
+        const all = await adminStoreLists({ env });
+        const rows = all.orders.map(o => `${o.id} · ${o.userId} · ${o.plan}/${o.tier} ${o.days}h · ${moneyIDR(o.priceIDR)} · ${o.paymentMethod} · ${o.status}`);
+        return reply(message.chat.id, `${name === 'acc' ? 'Setujui' : 'Tolak'}: /${name} <OrderID> [catatan]\nOrder yang menunggu:\n${rows.length ? rows.join('\n') : 'Tidak ada.'}`, message, sendMessage);
+      }
+      const [targetId, ...rest] = args.split(/\s+/);
+      const note = rest.join(' ').replace(/[\r\n]+/g, ' ').slice(0, 120);
+      try {
+        const result = await reviewStoreOrder(targetId, name === 'acc' ? 'approve' : 'reject', ownerId, { env });
+        const item = result.order;
+        if (!result.changed) return reply(message.chat.id, `${item.id} tidak berubah. Status: ${item.status}.`, message, sendMessage);
+        const customerText = name === 'acc'
+          ? `Order ${item.id} (${item.plan}/${item.tier} ${item.days}h · ${moneyIDR(item.priceIDR)}) disetujui owner.\nPENTING: disetujui belum berarti bot customer sudah terpasang. Pemasangan bot kamu masih perlu data token WhatsApp/pairing yang dikirim lewat kanal aman owner (bukan chat biasa), dan provisioning otomatis BELUM tersedia. Hubungi support untuk pemasangan manual.`
+          : `Order ${item.id} ditolak owner${note ? `. Catatan: ${note}` : '.'}\nJika kamu sudah transfer, simpan bukti bayar dan hubungi support untuk pemeriksaan/refund manual.`;
+        await sendCustomerNotice(env, item.userId, customerText, fetchImpl);
+        return reply(message.chat.id, `${item.id}: ${item.status} (${item.paymentMethod} · ${moneyIDR(item.priceIDR)}).${name === 'acc'
+          ? '\nStatus aktivasi: BELUM otomatis. Perintah /store-activate-order hanya menandai aktif manual setelah kamu benar-benar memasang bot customer.'
+          : note ? `\nCatatan: ${note}` : ''}\nPemberitahuan customer: ${env.TELEGRAM_STORE_BOT_TOKEN ? 'dicoba kirim' : 'tidak dikirim (TELEGRAM_STORE_BOT_TOKEN kosong)'}.`, message, sendMessage);
+      } catch (error) { return reply(message.chat.id, `Order tidak diubah: ${error.message || 'gagal.'}`, message, sendMessage); }
+    }
     if (name.startsWith('store-')) { const handled = await storeAdminCommand(command, message, {env,sendMessage,fetchImpl}); if (handled) return handled; }
-    if (name === 'menu' || name === 'help' || name === 'start') return reply(message.chat.id, `TOKO DIGITAL LINA · AGENT OWNER PRIVAT\nAI: /ai\nOwner: /o, /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto\nPemetaan: v1 Gemini, v2 Groq, v3 OpenRouter\nMedia: /play, /mp3, /tt, /hd, /hdv, /sa, /brat, /bratpjg, /genefoto\nPencarian: /search, /ytmch, /ytmusicsearch\nKemampuan dan batas nyata: /capabilities\nUtilitas: /ping, /infocuaca, /artikan, /kamus, /math\n\nAgent hanya membalas DM owner. Status: /status. Akses media WA: /wa-users, /wa-audit, /wa-revoke, /wa-restore, lalu /wa-confirm <ID>. Pairing WhatsApp: /wa-pairing (kode hanya di dashboard owner HTTPS, tidak lewat chat). Code-agent owner-only: /code-help, /code-files, /code-read, /code-fix, /code-show, /code-apply, /code-rollback + /code-confirm-rollback, /code-audit. AI pelanggan: /customer-ai, /customer-ai on/off, /customer-ai limit <1–20>.\nToko: /store-stock, /store-stock set <telegram|whatsapp> <free|standard|pro|ultra> <0–100000>, /store-orders, /store-deposits, /store-transfers, /store-proof, /store-approve-order, /store-activate-order, /store-reject-order, /store-approve-deposit, /store-reject-deposit, /store-approve-transfer, /store-reject-transfer. Key diisi hanya melalui Environment panel/linadigital.env privat; jangan kirim secret lewat chat.`, message, sendMessage);
+    if (name === 'menu' || name === 'help' || name === 'start') return reply(message.chat.id, `TOKO DIGITAL LINA · AGENT OWNER PRIVAT\nAI: /ai\nOwner: /o, /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto\nPemetaan: v1 Gemini, v2 Groq, v3 OpenRouter\nMedia: /play, /mp3, /tt, /hd, /hdv, /sa, /brat, /bratpjg, /genefoto\nPencarian: /search, /ytmch, /ytmusicsearch\nKemampuan dan batas nyata: /capabilities\nUtilitas: /ping, /infocuaca, /artikan, /kamus, /math\n\nAgent hanya membalas DM owner. Status: /status. Akses media WA: /wa-users, /wa-audit, /wa-revoke, /wa-restore, lalu /wa-confirm <ID>. Toko: /store-stock, /store-orders, /acc <ID>, /dld <ID>, /addsaldo <ID> <nominal>. Operasional: /antrean, /mediacek. Pairing WhatsApp: /wa-pairing (kode hanya di dashboard owner HTTPS, tidak lewat chat). Code-agent owner-only: /code-help, /code-files, /code-read, /code-fix, /code-show, /code-apply, /code-rollback + /code-confirm-rollback, /code-audit. AI pelanggan: /customer-ai, /customer-ai on/off, /customer-ai limit <1–20>.\nToko: /store-stock, /store-stock set <telegram|whatsapp> <free|standard|pro|ultra> <0–100000>, /store-orders, /store-deposits, /store-transfers, /store-proof, /store-approve-order, /store-activate-order, /store-reject-order, /store-approve-deposit, /store-reject-deposit, /store-approve-transfer, /store-reject-transfer. Key diisi hanya melalui Environment panel/linadigital.env privat; jangan kirim secret lewat chat.`, message, sendMessage);
     if (name === 'keys' || (name === 'list' && args.toLowerCase() === 'key')) return reply(message.chat.id, ownerKeysText(env), message, sendMessage);
     if (['o', 'aw', 'owner', 'menu_owner', 'menuowner'].includes(name)) return reply(message.chat.id, `PANEL OWNER · ${env.BOT_NAME || 'Toko Digital Lina'}\nAgent ini privat untuk OWNER_CHAT_ID=${ownerId}.\n${ownerKeysText(env)}\n\nPerintah: /keys, /addkey-v1-2, /usekey-v1-1, /useprovider-v1, /useprovider-auto.`, message, sendMessage);
     const add = name.match(/^(?:addkey|newkey)-(v[1-3]|[1-3])-(\d+)$/);

@@ -4,6 +4,7 @@ import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramRe
 import { getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
 import { validSource } from '../bot/src/naze-api.js';
 import { downloadQueueOptions, runDownloadFlow } from '../bot/src/download-flow.js';
+import { parseCommand } from './command-text.js';
 
 const MAX_REPLY = 4000;
 const MAX_PAGE = 1_000_000;
@@ -50,8 +51,9 @@ async function runTool(text, fetchImpl, now) {
   return null;
 }
 function commandOf(text) {
-  const match = String(text || '').trim().match(/^[./]([a-zA-Z0-9_+.-]+)(?:@[a-zA-Z0-9_]+)?(?:\s+([\s\S]*))?$/);
-  return match ? { name: match[1].toLowerCase(), arg: (match[2] || '').trim() } : null;
+  // /menu, !menu, dan .menu harus masuk ke handler yang sama.
+  const parsed = parseCommand(text);
+  return parsed ? { name: parsed.name, arg: parsed.args } : null;
 }
 async function remember(key, role, content, persist = false) {
   const rows = history.get(key) || [];

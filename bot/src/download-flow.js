@@ -29,7 +29,14 @@ export function downloadQueueOptions({ label = 'download', owner = false, sizeBy
 }
 
 async function stepTry(primary, fallback) {
-  try { return { file: await primary(), error: null }; }
+  // Layanan utama yang mengembalikan null/undefined (mis. API tidak punya hasil)
+  // harus dianggap gagal supaya downloader lokal tetap dicoba, bukan "hasil kosong".
+  const run = async task => {
+    const file = await task();
+    if (!file?.buffer?.length) throw new Error('hasil kosong');
+    return file;
+  };
+  try { return { file: await run(primary), error: null }; }
   catch (error) {
     if (error?.code === 'MP3_DURATION_LIMIT') return { file: null, error };
     try { return { file: await fallback(), error: null }; }
@@ -49,12 +56,16 @@ async function stepTry(primary, fallback) {
  * @param {boolean} options.lyrics kirim lirik bila tersedia
  * @param {function} options.notifyOwner  pemberitahuan privat owner (batas durasi/ukuran)
  */
+const flagOn = value => /^(1|true|yes|on)$/i.test(String(value ?? '').trim());
+
 export async function runDownloadFlow(options) {
   const {
     source, video = false, audio = true, lyrics = false,
     services = {}, limits = getResourceLimits(), owner = false,
     sendVideo, sendAudio, sendLyrics, notify: sendMessage, notifyOwner,
     titleHint = '', probeImpl, logger = console,
+    // Pesan "sedang diproses" hanya kalau diminta; kegagalan & ringkasan tetap selalu dikirim.
+    progress = flagOn((options.env || process.env).DOWNLOAD_PROGRESS_MSG),
   } = options;
   const summary = { video: null, audio: null, lyrics: null, startedAt: Date.now() };
 
@@ -64,7 +75,7 @@ export async function runDownloadFlow(options) {
   }
 
   if (video) {
-    await notify(sendMessage, '🎬 Langkah 1/3 · MP4: sedang diunduh. File video dikirim dulu, lalu MP3, lalu lirik.');
+    if (progress) await notify(sendMessage, '🎬 Langkah 1/3 · MP4: sedang diunduh. File video dikirim dulu, lalu MP3, lalu lirik.');
     const attempt = await stepTry(async () => services.downloadNazeVideo ? services.downloadNazeVideo(source) : null, () => services.downloadLocalVideo(source, { env: process.env, probeImpl }));
     if (attempt.error) {
       summary.video = { ok: false, reason: clean(attempt.error), raw: attempt.error?.raw };
@@ -79,16 +90,19 @@ export async function runDownloadFlow(options) {
           throw error;
         }
         await sendVideo(file);
-        summary.video = { ok: true, sizeBytes: file.sizeBytes ?? file.buffer.length };
-        const limitNote = ((file.sizeBytes ?? file.buffer.length) > limits.sendLimitMb * 1024 * 1024) ? `\n⚠️ ${file.sendLimitNotice || 'Ukuran melewati batas kirim bot; sebagian platform menolak file ini.'}` : '';
-        await notify(sendMessage, `✅ MP4 terkirim (${mb(file.sizeBytes ?? file.buffer.length)} MB).${limitNote}\nLangkah 2/3 · MP3: sedang diunduh.`);
+        const sizeBytes = file.sizeBytes ?? file.buffer.length;
+        summary.video = { ok: true, sizeBytes };
+        const overSendLimit = sizeBytes > limits.sendLimitMb * 1024 * 1024;
+        const limitNote = overSendLimit ? `\n⚠️ ${file.sendLimitNotice || `Ukuran ${mb(sizeBytes)} MB melewati batas kirim ${limits.sendLimitMb} MB; sebagian platform menolak file sebesar ini.`}` : '';
+        if (progress) await notify(sendMessage, `✅ MP4 terkirim (${mb(sizeBytes)} MB).${limitNote}\nLangkah 2/3 · MP3: sedang diunduh.`);
+        else if (overSendLimit) await notify(sendMessage, `⚠️ MP4 terkirim ${mb(sizeBytes)} MB, melewati batas kirim ${limits.sendLimitMb} MB. ${file.sendLimitNotice || 'Kalau platform menolak, minta versi audio saja (.mp3).'}`);
       } catch (error) {
         summary.video = { ok: false, reason: `file siap tetapi gagal dikirim: ${clean(error)}` };
         await notify(sendMessage, `❌ MP4 sudah diunduh tetapi GAGAL dikirim: ${summary.video.reason}`);
-        await notify(sendMessage, 'Langkah 2/3 · MP3: sedang diunduh.');
+        if (progress) await notify(sendMessage, 'Langkah 2/3 · MP3: sedang diunduh.');
       }
     }
-  } else if (audio) {
+  } else if (audio && progress) {
     await notify(sendMessage, '🎵 MP3: sedang diunduh (MP4 dilewati sesuai perintah).');
   }
 
@@ -112,7 +126,7 @@ export async function runDownloadFlow(options) {
         }
         await sendAudio(file);
         summary.audio = { ok: true, sizeBytes: file.sizeBytes ?? file.buffer.length, durationSeconds: file.durationSeconds ?? null };
-        await notify(sendMessage, `✅ MP3 terkirim (${mb(file.sizeBytes ?? file.buffer.length)} MB${file.durationSeconds ? `, ${Math.round(file.durationSeconds / 60)} menit` : ''}).`);
+        if (progress) await notify(sendMessage, `✅ MP3 terkirim (${mb(file.sizeBytes ?? file.buffer.length)} MB${file.durationSeconds ? `, ${Math.round(file.durationSeconds / 60)} menit` : ''}).`);
       } catch (sendError) {
         summary.audio = { ok: false, reason: `file siap tetapi gagal dikirim: ${clean(sendError)}` };
         await notify(sendMessage, `❌ MP3 sudah diunduh tetapi GAGAL dikirim: ${summary.audio.reason}`);
@@ -121,14 +135,14 @@ export async function runDownloadFlow(options) {
   }
 
   if (lyrics) {
-    await notify(sendMessage, '📝 Langkah 3/3 · mencari lirik bertimestamp.');
+    if (progress) await notify(sendMessage, '📝 Langkah 3/3 · mencari lirik bertimestamp.');
     try {
       if (!services.getTimedLyrics) throw new Error('modul lirik tidak tersedia');
       const timed = await services.getTimedLyrics(source, { fetchImpl: services.fetchImpl });
       if (timed?.lrc) {
         await sendLyrics(timed);
         summary.lyrics = { ok: true, bytes: Buffer.byteLength(timed.lrc, 'utf8') };
-        await notify(sendMessage, `✅ Lirik terkirim (.lrc)${timed.artist ? ` · ${String(timed.artist).slice(0, 80)}` : ''}.`);
+        if (progress) await notify(sendMessage, `✅ Lirik terkirim (.lrc)${timed.artist ? ` · ${String(timed.artist).slice(0, 80)}` : ''}.`);
       } else {
         summary.lyrics = { ok: false, reason: timed?.reason ? clean(timed.reason) : 'lirik tidak ditemukan untuk sumber ini' };
         await notify(sendMessage, `ℹ️ Lirik tidak tersedia: ${summary.lyrics.reason}. MP4/MP3 yang sudah terkirim tetap valid.`);
@@ -144,6 +158,7 @@ export async function runDownloadFlow(options) {
   if (video) { summary.video?.ok ? sent.push('MP4') : failed.push('MP4'); }
   if (audio) { summary.audio?.ok ? sent.push('MP3') : failed.push('MP3'); }
   if (lyrics) { summary.lyrics?.ok ? sent.push('lirik') : failed.push('lirik'); }
-  await notify(sendMessage, `RINGKASAN ${sent.length ? `terkirim: ${sent.join(', ')}` : 'tidak ada file terkirim'}${failed.length ? ` · gagal: ${failed.join(', ')}` : ''} · ${mb((summary.video?.sizeBytes || 0) + (summary.audio?.sizeBytes || 0))} MB total.`);
+  const summaryLine = `RINGKASAN ${sent.length ? `terkirim: ${sent.join(', ')}` : 'tidak ada file terkirim'}${failed.length ? ` · gagal: ${failed.join(', ')}` : ''} · ${mb((summary.video?.sizeBytes || 0) + (summary.audio?.sizeBytes || 0))} MB total.`;
+  if (failed.length || progress) await notify(sendMessage, summaryLine);
   return { ...summary, titleHint, source, cleanSource: clean(source) };
 }

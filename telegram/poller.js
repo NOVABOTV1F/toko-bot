@@ -25,7 +25,7 @@ if (!/^-?\d{1,20}$/.test(ownerChat)) {
 console.log('[telegram] polling dimulai; agent hanya melayani owner yang dikonfigurasi.');
 console.log(`[telegram] diagnostics: timeout long-poll ${process.env.TELEGRAM_POLL_TIMEOUT_SEC || 25}s, deleteWebhook ${process.env.TELEGRAM_DELETE_WEBHOOK_ON_START === '0' ? 'off' : 'on'}, status poller di ${process.env.POLLER_STATUS_DIR || 'data/telegram-poller-status'}.`);
 
-// Kegagalan tak tertangkap tidak boleh menghentikan poller bot toko (start-all ikut mematikan proses lain).
+// Kegagalan tak tertangkap tidak boleh menghentikan poller (start-all kini menjaga tiap service terpisah).
 process.on('unhandledRejection', (reason) => {
   const text = String(reason?.message || reason || 'unknown')
     .replace(/https?:\/\/\S+/gi, '[tautan]')
@@ -34,7 +34,10 @@ process.on('unhandledRejection', (reason) => {
   console.error(`[telegram] rejection tak tertangkap (proses tetap hidup): ${text}`);
 });
 
-startPrivateTelegramPolling().catch((error) => {
+startPrivateTelegramPolling().then(() => {
+  console.error('[telegram] loop polling selesai tak terduga; proses keluar (code 1) supaya start-all memulai ulang service ini saja.');
+  process.exit(1);
+}).catch((error) => {
   console.error(`[telegram] polling berhenti: ${String(error?.message || 'unknown').replace(/\b\d{8,10}:[A-Za-z0-9_-]{25,}\b/g, '[token disamarkan]').slice(0, 300)}`);
   process.exit(1);
 });

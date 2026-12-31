@@ -31,7 +31,7 @@ test('play sends video and MP3, then explains when timestamped lyrics are unavai
   const oldFetch=globalThis.fetch;globalThis.fetch=async()=>new Response('not found',{status:500});
   try{
     await handleMessages(makeSock(sent),[{key:{remoteJid:'6281234567890@s.whatsapp.net'},message:{conversation:'.play https://youtu.be/example'}}],{registrationRoot:root,mediaServices:testMedia});
-    assert.ok(sent.some(x=>x[1].video));assert.ok(sent.some(x=>x[1].audio));assert.ok(sent.some(x=>/no lirik/i.test(x[1].text||'')));
+    assert.ok(sent.some(x=>x[1].video));assert.ok(sent.some(x=>x[1].audio));assert.ok(sent.some(x=>/lirik tidak tersedia/i.test(x[1].text||'')));
   } finally {globalThis.fetch=oldFetch;}
 });
 

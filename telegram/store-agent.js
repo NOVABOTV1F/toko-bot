@@ -9,6 +9,7 @@ import {
   getStoreSupport, getStoreUptimeText, getStoreUser, getStoreOrders, moneyIDR,
   redeemStoreVoucher, setStoreFlow, touchStoreUser,
 } from './store-state.js';
+import { parseCommand } from './command-text.js';
 import { createTelegramPoller } from './polling-loop.js';
 import { registerPoller, unregisterPoller, startPollerStatusWriter } from './poller-registry.js';
 
@@ -79,7 +80,7 @@ function menuText(user, uptime) {
   const name=escapeHtml(user.firstName||'Teman');
   const greeting=user.starts>1?`Selamat kembali, ${name} 💗`:`Selamat datang, ${name}!`;
   const balance=Number(user.balanceIDR)||0, points=Number(user.loyaltyPoints)||0;
-  return `${greeting}\n\nRuntime bot: ${uptime}\nID pengguna: ${user.id}\nMulai: ${dateID(user.firstSeenAt)}\nSaldo kamu, ${name}: ${money(balance)}\nPoin loyalitas: ${points} 🎁\n\n1 pembelian yang selesai atau deposit yang terverifikasi = 1 poin. 1 poin bernilai Rp10.\n\nPilih menu di bawah untuk melanjutkan:`;
+  return `${greeting}\n\nRuntime bot: ${uptime}\nID pengguna: ${user.id}\nMulai: ${dateID(user.firstSeenAt)}\nSaldo kamu, ${name}: ${money(balance)}\nPoin loyalitas: ${points} 🎁\n\n1 pembelian yang selesai atau deposit yang terverifikasi = 1 poin. 1 poin bernilai Rp10.\n\nPilih menu di bawah, atau ketik perintah: /menu, !menu, .menu (saldo: /saldo, bantuan: /bantuan, batal: /cancel).`;
 }
 async function renderHome(chatId,user,{token,fetchImpl,startedAt,photo=false,animeImageFetcher=fetchAnimeImage}={}) {
   const text=menuText(user,getStoreUptimeText(startedAt));
@@ -204,18 +205,45 @@ async function handleCallback(update,opts){const q=update.callback_query,chatId=
   }catch(error){return sendText(opts.token,chatId,`${error.message||'Proses gagal.'}\n\nKalau ada keraguan, jangan transfer dulu.`,opts.fetchImpl,buttons([[{text:'⬅️ Menu utama',callback:'menu:home'}]]));}
   return sendText(opts.token,chatId,'Tombol sudah tidak berlaku. Buka /start untuk menu terbaru.',opts.fetchImpl,backMenu());
 }
+
+// Perintah teks pelanggan: "/menu", "!menu", ".menu" harus sama hasilnya.
+const TEXT_ACTIONS = {
+  menu: 'home', home: 'home', start: 'home', main: 'home',
+  saldo: 'profile', profile: 'profile', profil: 'profile', saya: 'mybots', order: 'mybots', orders: 'mybots',
+  beli: 'buy', shop: 'buy', katalog: 'buy',
+  deposit: 'deposit', topup: 'deposit', isi: 'deposit',
+  transfer: 'transfer', kirim: 'transfer',
+  redeem: 'redeem', voucher: 'redeem', kode: 'redeem',
+  vip: 'vip', bantuan: 'support', help: 'support', support: 'support', admin: 'support',
+  cancel: 'cancel', batal: 'cancel',
+};
 export async function handleStoreTelegramUpdate(update,{env=process.env,fetchImpl=fetch,now=()=>new Date(),startedAt=Date.now(),logger=console,animeImageFetcher=fetchAnimeImage}={}){
   const token=env.TELEGRAM_STORE_BOT_TOKEN;if(!token)return{ignored:true,reason:'missing-token'};
   const q=update?.callback_query;
   if(q){const chat=q.message?.chat;if(!chat||chat.type!=='private')return{ignored:true};const from=q.from||{};await touchStoreUser(from,{env,now:now().toISOString()});await handleCallback(update,{env,fetchImpl,token,startedAt});return{ignored:false};}
   const message=update?.message;if(!message?.chat)return{ignored:true};if(message.chat.type!=='private')return{ignored:true};
-  const from=message.from||{};const text=String(message.text||'').trim();const isStart=/^\/start(?:@\w+)?(?:\s|$)/i.test(text);const isMenu=/^\/(?:start|menu)(?:@\w+)?(?:\s|$)/i.test(text);
+  const from=message.from||{};const text=String(message.text||'').trim();
+  const command=parseCommand(text);
+  const action=command?(TEXT_ACTIONS[command.name]||''):'';
+  const isStart=command?.name==='start';
+  const isMenu=action==='home';
   const user=await touchStoreUser(from,{env,now:now().toISOString(),updateId:update.update_id,isStart});
-  if(isMenu){await renderHome(message.chat.id,user,{token,fetchImpl,startedAt,env,photo:isStart,animeImageFetcher});return{ignored:false};}
-  if(/^\/cancel(?:@\w+)?$/i.test(text)){await setStoreFlow(user.id,null,{env});await sendText(token,message.chat.id,'Proses dibatalkan.',fetchImpl,backMenu());return{ignored:false};}
+  if(isMenu){await renderHome(message.chat.id,user,{token,fetchImpl,startedAt,env,photo:isStart,animeImageFetcher});return{ignored:false,command:command?.name};}
+  if(action&&action!=='home'){
+    const chatId=message.chat.id;
+    if(action==='cancel'){await setStoreFlow(user.id,null,{env});await sendText(token,chatId,'Proses dibatalkan. Ketik /menu (atau !menu / .menu) untuk kembali.',fetchImpl,backMenu());return{ignored:false,command:command.name};}
+    if(action==='profile')return{ignored:false,command:command.name,awaited:await showProfile(chatId,user.id,{token,fetchImpl,env,startedAt})};
+    if(action==='mybots')return{ignored:false,command:command.name,awaited:await showMyBots(chatId,user.id,{token,fetchImpl,env,startedAt})};
+    if(action==='support')return{ignored:false,command:command.name,awaited:await supportText(chatId,{token,fetchImpl,env,startedAt})};
+    if(action==='transfer')return{ignored:false,command:command.name,awaited:await beginTransfer(chatId,user.id,{token,fetchImpl,env,startedAt})};
+    if(action==='redeem')return{ignored:false,command:command.name,awaited:await beginRedeem(chatId,user.id,{token,fetchImpl,env,startedAt})};
+    if(action==='deposit')return{ignored:false,command:command.name,awaited:await beginDeposit(chatId,{token,fetchImpl,env,startedAt})};
+    if(action==='vip'){const vip=String(env.STORE_VIP_TEXT||'').trim();return{ignored:false,command:command.name,awaited:await sendText(token,chatId,`⭐ User VIP\n${vip||'Syarat, harga, dan benefit VIP belum diatur owner. Fitur VIP belum menerima order atau pembayaran.'}`,fetchImpl,backMenu())};}
+    if(action==='buy')return{ignored:false,command:command.name,awaited:await sendText(token,chatId,'Pilih jenis bot sesuai pilihanmu 💕',fetchImpl,buttons([[{text:'Bot Telegram',callback:'buy:plan:telegram'},{text:'Bot WA',callback:'buy:plan:whatsapp'}],[{text:'⬅️ Menu utama',callback:'menu:home'}]]))};
+  }
   if(message.photo||message.document){const proof=await handlePaymentProof(message,update,{env,fetchImpl,token,startedAt});if(proof)return{ignored:false};}
-  if(text){const flow=await completeTextFlow(message,update,{env,fetchImpl,token,startedAt});if(flow)return{ignored:false};}
-  await sendText(token,message.chat.id,'Ketik /start untuk membuka menu, atau /cancel untuk membatalkan langkah saat ini.',fetchImpl,mainMenuKeyboard());return{ignored:false};
+  if(text&&!command){const flow=await completeTextFlow(message,update,{env,fetchImpl,token,startedAt});if(flow)return{ignored:false};}
+  await sendText(token,message.chat.id,'Menu toko: kirim /menu, !menu, atau .menu. Batalkan langkah dengan /cancel. Tombol di bawah juga bisa ditekan.',fetchImpl,mainMenuKeyboard());return{ignored:false};
 }
 export async function startStoreTelegramPolling({env=process.env,fetchImpl=fetch,logger=console,startedAt=Date.now()}={}){
  const token=env.TELEGRAM_STORE_BOT_TOKEN;if(!token)throw new Error('TELEGRAM_STORE_BOT_TOKEN wajib diisi.');

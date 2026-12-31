@@ -150,6 +150,37 @@ export async function setStoreFlow(userId, flow, { env = process.env } = {}) {
   return transact(db => { const user = userById(db, userId); if (!user) throw new Error('Kirim /start dulu untuk membuka akun.'); user.flow = flow ? clone(flow) : null; return user.flow; }, env);
 }
 export async function getStoreOrders(userId, { env = process.env } = {}) { return inspect(db => db.orders.filter(order => order.userId === String(userId)).sort((a,b) => b.createdAt.localeCompare(a.createdAt)).slice(0,10), env); }
+/**
+ * Tambah saldo manual oleh owner (/addsaldo).
+ * Aturan: hanya OWNER_CHAT_ID, target harus user yang PERNAH menghubungi bot toko,
+ * nominal bulat 1..ADD_SALDO_MAX_IDR (default Rp1.000.000), dicatat ke ledger + auditLog.
+ * Saldo hasil ini tetap tunduk pada aturan hold saat checkout (menunggu_owner/pending transfer).
+ */
+export async function addStoreBalance(userId, amountIDR, actorId, { env = process.env, reason = '', now = new Date().toISOString() } = {}) {
+  const ownerId = String(env.OWNER_CHAT_ID || '');
+  if (!ownerId || String(actorId) !== ownerId) throw new Error('Akses owner ditolak.');
+  const target = String(userId || '').trim();
+  if (!/^\d{3,20}$/.test(target)) throw new Error('ID Telegram harus angka, contoh: /addsaldo 123456789 50000.');
+  const amount = Number(amountIDR);
+  const max = Number(env.ADD_SALDO_MAX_IDR || 1000000);
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error('Nominal harus angka bulat positif (Rupiah, tanpa titik/pemisah).');
+  if (amount > max) throw new Error(`Nominal maksimal per perintah ${idr(max)}. Ulas ulang nilainya, jangan dipecah diam-diam.`);
+  const note = String(reason || 'Tambah saldo oleh owner').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120) || 'Tambah saldo oleh owner';
+  return transact(db => {
+    const user = userById(db, target);
+    if (!user) throw new Error('User ID belum pernah menghubungi bot toko. Suruh user kirim /start dulu, lalu ulangi.');
+    const previous = Number(user.balanceIDR) || 0;
+    const balance = previous + amount;
+    if (!Number.isSafeInteger(balance)) throw new Error('Hasil saldo di luar batas aman; tidak ada perubahan dibuat.');
+    const ref = `manual-${crypto.randomUUID()}`;
+    user.balanceIDR = balance;
+    user.updatedAt = now;
+    pushLedger(db, { userId: user.id, type: 'admin_credit', amount, ref, note: `${note} (owner ${ownerId})` });
+    recordAudit(db, ownerId, 'add_saldo', user.id, { amountIDR: amount, previous, balance, note });
+    return { userId: user.id, previous, added: amount, balance, ref, note };
+  }, env);
+}
+
 export async function getStoreBalance(userId, { env = process.env } = {}) {
   return inspect(db => { const user = userById(db,userId); if (!user) return null; const heldOrders = db.orders.filter(o => o.userId === user.id && o.paymentMethod === 'Saldo' && ['menunggu_owner'].includes(o.status)).reduce((n,o)=>n+o.priceIDR,0); const heldTransfers = db.transfers.filter(t=>t.senderId===user.id&&PENDING_TRANSFERS.has(t.status)).reduce((n,t)=>n+t.amountIDR,0); return { balanceIDR:user.balanceIDR, availableIDR:Math.max(0,user.balanceIDR-heldOrders-heldTransfers), heldIDR:heldOrders+heldTransfers, loyaltyPoints:user.loyaltyPoints }; }, env);
 }

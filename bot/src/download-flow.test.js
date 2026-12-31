@@ -24,7 +24,7 @@ function harness({ video = () => ({ buffer: Buffer.alloc(2 * 1024 * 1024), sizeB
 
 test('MP4 dikirim lebih dulu, lalu MP3, lalu lirik, berurutan', async () => {
   const h = harness();
-  const summary = await runDownloadFlow({ ...h.options, video: true, audio: true, lyrics: true });
+  const summary = await runDownloadFlow({ ...h.options, video: true, audio: true, lyrics: true, progress: true });
   assert.deepEqual(h.sent.map(x => x[0]), ['mp4', 'mp3', 'lrc']);
   assert.equal(summary.video.ok, true);
   assert.equal(summary.audio.ok, true);
@@ -109,4 +109,26 @@ test('opsi antrean menandai owner dan ukuran perkiraan untuk penjadwal', () => {
   withNotify.onQueued({ position: 3, reason: 'disk', minFreeDiskBytes: 180 * 1024 * 1024 });
   assert.match(notes[0], /antrean #3/);
   assert.match(notes[0], /ruang disk minimal 180 MB/);
+});
+
+test('mode senyap: tanpa pesan progres, tapi kegagalan tetap dilaporkan', async () => {
+  const h = harness();
+  await runDownloadFlow({ ...h.options, video: true, audio: true, lyrics: true, progress: false });
+  assert.deepEqual(h.messages, [], `sukses penuh tidak boleh kirim teks tambahan: ${JSON.stringify(h.messages)}`);
+  assert.deepEqual(h.sent.map(x => x[0]), ['mp4', 'mp3', 'lrc'], 'media tetap dikirim berurutan');
+
+  const h2 = harness({ audio: () => { throw new Error('ffmpeg hilang'); } });
+  await runDownloadFlow({ ...h2.options, video: true, audio: true, lyrics: false, progress: false });
+  const text = h2.messages.join('\n');
+  assert.match(text, /❌ MP3 GAGAL: .*ffmpeg hilang/);
+  assert.match(text, /RINGKASAN terkirim: MP4 · gagal: MP3/);
+  assert.deepEqual(h2.sent.map(x => x[0]), ['mp4']);
+});
+
+test('batas kirim platform tetap diberitahu walau mode senyap', async () => {
+  const h = harness({ video: () => ({ buffer: Buffer.alloc(1024), sizeBytes: 80 * 1024 * 1024 }) });
+  await runDownloadFlow({ ...h.options, video: true, audio: false, lyrics: false, progress: false, limits: { maxDownloadBytes: 200 * 1024 * 1024, maxDownloadMb: 200, sendLimitMb: 50 } });
+  const text = h.messages.join('\n');
+  assert.match(text, /melewati batas kirim 50 MB/);
+  assert.match(text, /\.mp3/);
 });
