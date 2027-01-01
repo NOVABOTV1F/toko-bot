@@ -14,7 +14,7 @@ export const STORE_TIERS = Object.freeze({
 const DEFAULT_BASE_25 = Object.freeze({ telegram: { free: 0, standard: 8129, pro: 11129, ultra: 13129 }, whatsapp: { free: 0, standard: 9129, pro: 12129, ultra: 14129 } });
 const HOLDING_ORDER = new Set(['menunggu_pembayaran', 'perlu_verifikasi', 'menunggu_owner', 'disetujui_manual', 'aktif_manual']);
 const PENDING_TRANSFERS = new Set(['menunggu_persetujuan']);
-const DEFAULT_DB = () => ({ version: 1, users: [], orders: [], deposits: [], transfers: [], redeemedVouchers: [], ledger: [], loyaltyEntries: [], auditLog: [], downloadHistory: [] });
+const DEFAULT_DB = () => ({ version: 1, users: [], orders: [], deposits: [], transfers: [], redeemedVouchers: [], redeemCodes: [], ledger: [], loyaltyEntries: [], auditLog: [], downloadHistory: [] });
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const bool = (value) => /^(1|true|yes|on)$/i.test(String(value || ''));
 const clone = (value) => structuredClone(value);
@@ -25,7 +25,7 @@ function parseObject(value) { try { const parsed = JSON.parse(String(value || ''
 function normalizedDb(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Data toko Telegram rusak; pulihkan data/telegram-store.json sebelum melanjutkan.');
   const db = { ...DEFAULT_DB(), ...value };
-  for (const key of ['users','orders','deposits','transfers','redeemedVouchers','ledger','loyaltyEntries','auditLog','downloadHistory']) if (!Array.isArray(db[key])) db[key] = [];
+  for (const key of ['users','orders','deposits','transfers','redeemedVouchers','redeemCodes','ledger','loyaltyEntries','auditLog','downloadHistory']) if (!Array.isArray(db[key])) db[key] = [];
   return db;
 }
 async function isAlive(pid) { if (!Number.isInteger(pid) || pid < 1) return false; try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
@@ -238,11 +238,62 @@ export async function createStoreTransfer({ senderId, receiverId, amountIDR, upd
   const amount=numberAmount(amountIDR);if(!/^\d{1,20}$/.test(String(receiverId))||!amount||amount<1000)throw new Error('ID penerima harus angka Telegram yang valid dan nominal minimal Rp1.000.');
   return transact(db=>{const sender=userById(db,senderId),receiver=userById(db,receiverId);if(!sender||!receiver)throw new Error('Penerima harus pernah membuka bot dengan /start terlebih dahulu.');if(sender.id===receiver.id)throw new Error('Saldo tidak bisa ditransfer ke akun sendiri.');const dup=db.transfers.find(t=>t.sourceUpdateId===String(updateId||''));if(dup)return{transfer:dup,duplicate:true};const held=db.transfers.filter(t=>t.senderId===sender.id&&PENDING_TRANSFERS.has(t.status)).reduce((n,t)=>n+t.amountIDR,0);const heldOrders=db.orders.filter(o=>o.userId===sender.id&&o.paymentMethod==='Saldo'&&o.status==='menunggu_owner').reduce((n,o)=>n+o.priceIDR,0);if(sender.balanceIDR-held-heldOrders<amount)throw new Error(`Saldo tersedia ${idr(Math.max(0,sender.balanceIDR-held-heldOrders))}; tidak cukup untuk transfer ${idr(amount)}.`);const id=idFor('TRF');const transfer={id,senderId:sender.id,receiverId:receiver.id,amountIDR:amount,status:'menunggu_persetujuan',createdAt:now,updatedAt:now,sourceUpdateId:String(updateId||'')};db.transfers.push(transfer);recordAudit(db,sender.id,'create_transfer',id,{receiverId:receiver.id,amountIDR:amount});return{transfer,duplicate:false};},env);
 }
-export async function redeemStoreVoucher({userId,code,updateId,env=process.env,now=new Date().toISOString()}){
-  const safeCode=String(code||'').trim().toUpperCase();if(!/^[A-Z0-9_-]{4,40}$/.test(safeCode))throw new Error('Format kode redeem tidak valid.');
-  const rules=parseObject(env.STORE_REDEEM_CODES_JSON);const rule=rules[safeCode];if(!rule||typeof rule!=='object')throw new Error('Kode tidak valid atau sudah tidak tersedia.');const amount=numberAmount(rule.amountIDR);const maxUses=Number.isSafeInteger(Number(rule.maxUses))?Math.max(1,Number(rule.maxUses)):1;if(!amount||amount<1)return {ok:false,error:'Konfigurasi kode belum valid.'};
-  return transact(db=>{const user=userById(db,userId);if(!user)throw new Error('Kirim /start dulu.');const dup=db.redeemedVouchers.find(v=>v.sourceUpdateId===String(updateId||''));if(dup)return{ok:true,duplicate:true,amountIDR:dup.amountIDR};if(db.redeemedVouchers.filter(v=>v.code===safeCode).length>=maxUses)throw new Error('Kode ini sudah mencapai batas penggunaan.');if(db.redeemedVouchers.some(v=>v.code===safeCode&&v.userId===user.id))throw new Error('Kode ini sudah pernah digunakan akunmu.');const id=idFor('RDM');user.balanceIDR+=amount;db.redeemedVouchers.push({id,code:safeCode,userId:user.id,amountIDR:amount,createdAt:now,sourceUpdateId:String(updateId||'')});pushLedger(db,{userId:user.id,type:'redeem_credit',amount,ref:id,note:'Voucher redeemed'});recordAudit(db,user.id,'redeem_voucher',id,{amountIDR:amount});return{ok:true,duplicate:false,amountIDR:amount,balanceIDR:user.balanceIDR};},env);
+export async function redeemStoreVoucher({ userId, code, updateId, env = process.env, now = new Date().toISOString() }) {
+  const safeCode = (() => { try { return normalizeRedeemKey(code); } catch { throw new Error('Format kode redeem tidak valid.'); } })();
+  const redeemedAt = isoFrom(now);
+  return transact(db => {
+    const user = userById(db, userId);
+    if (!user) throw new Error('Kirim /start dulu.');
+    const dup = db.redeemedVouchers.find(v => v.sourceUpdateId === String(updateId || ''));
+    if (dup) return { ok: true, duplicate: true, amountIDR: Number(dup.amountIDR) || 0, kind: dup.kind || 'saldo', tier: dup.tier || null, discountPercent: dup.discountPercent || null, balanceIDR: Number(user.balanceIDR) || 0 };
+    const dbRow = readCodeRow(db.redeemCodes.find(row => String(row.code).toUpperCase() === safeCode));
+    const rule = dbRow || envCodeRules(env)[safeCode] || null;
+    if (!rule) throw new Error('Kode tidak valid atau sudah tidak tersedia.');
+    const maxUses = Number.isSafeInteger(Number(rule.maxUses)) && Number(rule.maxUses) > 0 ? Number(rule.maxUses) : 1;
+    const kind = CODE_KINDS[String(rule.kind || 'saldo').toLowerCase()] || 'saldo';
+    // Validasi penuh dijalankan SEBELUM ada perubahan apa pun supaya kode rusak
+    // tidak pernah dilaporkan "berhasil" dengan hasil Rp0.
+    if (kind === 'saldo' && !(Number(rule.amountIDR) > 0)) return { ok: false, error: 'Konfigurasi kode belum valid: nominal saldo kosong.' };
+    if (kind === 'tier') {
+      const preset = MEMBERSHIP_TIERS[String(rule.tier || '').toLowerCase()];
+      if (!preset) return { ok: false, error: `Kode mengarah ke paket "${rule.tier || '(kosong)'}" yang tidak dikenal.` };
+      if (preset.aktif !== true) return { ok: false, error: `Paket ${preset.label} belum diaktifkan (${preset.alasan || 'menunggu keputusan owner'}).` };
+    }
+    if (kind === 'diskon' && !(Number(rule.discountPercent) >= 1)) return { ok: false, error: 'Konfigurasi kode diskon belum valid (persen kosong).' };
+    if (rule.restrictUserId && String(rule.restrictUserId) !== String(user.id)) throw new Error('Kode ini khusus untuk akun tertentu.');
+    if (db.redeemedVouchers.filter(v => String(v.code).toUpperCase() === safeCode).length >= maxUses) throw new Error('Kode ini sudah mencapai batas penggunaan.');
+    if (db.redeemedVouchers.some(v => String(v.code).toUpperCase() === safeCode && v.userId === user.id)) throw new Error('Kode ini sudah pernah digunakan akunmu.');
+
+    const id = idFor('RDM');
+    const ref = `RDM-${redeemedAt.slice(0, 10).replaceAll('-', '')}-${safeCode}`;
+    const outcome = { ok: true, duplicate: false, code: safeCode, kind, amountIDR: 0, tier: null, discountPercent: null, expiresAt: null, balanceIDR: Number(user.balanceIDR) || 0 };
+    if (kind === 'saldo') {
+      const amount = Number(rule.amountIDR);
+      user.balanceIDR = (Number(user.balanceIDR) || 0) + amount;
+      outcome.amountIDR = amount; outcome.balanceIDR = user.balanceIDR;
+      pushLedger(db, { userId: user.id, type: 'redeem_credit', amount, ref: id, note: `Kode ${safeCode}` });
+    } else if (kind === 'tier') {
+      const tierKey = String(rule.tier).toLowerCase();
+      const days = Number(rule.days) || MEMBERSHIP_TIERS[tierKey].days || 30;
+      const granted = applyMembership(db, user, { tier: tierKey, days, at: redeemedAt, ref: id, note: `Kode ${safeCode}`, by: 'kode' });
+      outcome.tier = tierKey; outcome.expiresAt = granted.expiresAt; outcome.previousExpiresAt = granted.previousExpiresAt; outcome.days = days;
+      outcome.discountPercent = MEMBERSHIP_TIERS[tierKey].discountPercent ?? null;
+      pushLedger(db, { userId: user.id, type: 'membership_grant', amount: 0, ref: id, note: `Paket ${MEMBERSHIP_TIERS[tierKey].label} ${days} hari dari kode ${safeCode}` });
+    } else {
+      const percent = Number(rule.discountPercent);
+      const days = Number(rule.days) || 30;
+      const expiresAt = new Date(timeMs(redeemedAt) + days * 86400000).toISOString();
+      const previous = Number(user.discount?.expiresAt ? timeMs(user.discount.expiresAt) : 0);
+      user.discount = { percent, sourceCode: safeCode, expiresAt: new Date(Math.max(timeMs(redeemedAt), previous || 0) + days * 86400000).toISOString(), updatedAt: redeemedAt };
+      outcome.discountPercent = percent; outcome.expiresAt = user.discount.expiresAt; outcome.days = days;
+      pushLedger(db, { userId: user.id, type: 'discount_grant', amount: 0, ref: id, note: `Diskon ${percent}% ${days} hari dari kode ${safeCode}` });
+    }
+    db.redeemedVouchers.push({ id, code: safeCode, userId: user.id, kind, amountIDR: outcome.amountIDR, tier: outcome.tier, discountPercent: outcome.discountPercent, days: outcome.days || null, createdAt: redeemedAt, sourceUpdateId: String(updateId || '') });
+    recordAudit(db, user.id, 'redeem_voucher', ref, { code: safeCode, kind, amountIDR: outcome.amountIDR || null, tier: outcome.tier, discountPercent: outcome.discountPercent, days: outcome.days || null });
+    return outcome;
+  }, env);
 }
+
 export async function adminStoreLists({env=process.env,limit=12}={}){
  return inspect(db=>({orders:db.orders.filter(o=>['menunggu_pembayaran','perlu_verifikasi','menunggu_owner','disetujui_manual'].includes(o.status)).slice(-limit).reverse(),deposits:db.deposits.filter(d=>['menunggu_pembayaran','perlu_verifikasi'].includes(d.status)).slice(-limit).reverse(),transfers:db.transfers.filter(t=>PENDING_TRANSFERS.has(t.status)).slice(-limit).reverse(),capacity:db.orders.filter(o=>o.status==='aktif_manual').length}),env);
 }
@@ -383,4 +434,370 @@ export async function sweepDownloadFiles({ env = process.env, downloadRoot, list
     if (result?.removed) { removedCount += 1; freedBytes += Number(result.freedBytes) || 0; }
   }
   return { removedCount, freedBytes, keptTracked, keptYoung };
+}
+
+/* ══ Batch 2 · kode redeem dari database (/addcode), langganan tier, dan grant owner ══
+   Semua fungsi di bawah ini:
+   - owner-only (harus OWNER_CHAT_ID) kecuali redeem yang memang untuk pelanggan;
+   - hanya mengubah data di data/telegram-store.json (tidak pernah menyentuh
+     folder data/ lain seperti sesi/pairing WhatsApp);
+   - mencatat ledger + auditLog supaya setiap pemberian bisa ditelusuri. */
+
+/**
+ * Paket langganan yang owner janjikan. Nilai ini KERANGKA DEFAULT:
+ * diskon "Off the Kings" belum dikonfirmasi owner sehingga sengaja nonaktif.
+ */
+export const MEMBERSHIP_TIERS = Object.freeze({
+  noob: { label: 'Noob', priceIDR: 500, discountPercent: 5, days: 30, aktif: true },
+  human: { label: 'Human', priceIDR: 1000, discountPercent: 8, days: 30, aktif: true },
+  pro: { label: 'Pro', priceIDR: 2000, discountPercent: 16, days: 30, aktif: true },
+  sakti: { label: 'Sakti', priceIDR: 5000, discountPercent: 28, days: 30, aktif: true },
+  kings: {
+    label: 'Off the Kings', priceIDR: null, discountPercent: null, days: 30,
+    aktif: false, alasan: 'Diskon belum dikonfirmasi owner; sengaja belum diaktifkan.',
+  },
+});
+
+const CODE_KEY = /^[A-Z0-9_-]{4,40}$/;
+/** Masa tenggang sebelum catatan paket dibersihkan (bisa diatur MEMBERSHIP_GRACE_DAYS). */
+export const MEMBERSHIP_GRACE_DAYS_DEFAULT = 3;
+const CODE_KINDS = { saldo: 'saldo', diskon: 'diskon', tier: 'tier' };
+
+function timeMs(value) {
+  if (value instanceof Date) return value.getTime();
+  const parsed = Date.parse(String(value || ''));
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+function isoFrom(value) { return new Date(timeMs(value)).toISOString(); }
+
+/** Kunci kode: huruf besar, 4-40 karakter [A-Z0-9_-]. */
+export function normalizeRedeemKey(value) {
+  const key = String(value || '').trim().toUpperCase();
+  if (!CODE_KEY.test(key)) throw new Error('Kode harus 4-40 karakter: huruf besar, angka, atau -/_ (contoh: BONUS10K).');
+  return key;
+}
+
+/**
+ * Nominal bulat polos — satu-satunya sumber validasi angka untuk owner.
+ * Diterima : "10000", "1000", "1000000", " Rp10000 ", "10 000"
+ * Ditolak : "999" (di bawah minimum), "10.000" / "10,000" (pemisah ribuan), "10rb", "abc", ""
+ * Penting: input dari Telegram kadang datang dengan \r, spasi nbsp, atau emoji tombol.
+ * Validasi dilakukan pada string yang sudah diringkas, bukan pada objek/field lain,
+ * supaya angka bulat valid tidak ikut tertolak.
+ */
+/**
+ * Nominal untuk pelanggan (longgar): "10000", "Rp10.000", "10.000", "10 000" sama-sama 10000.
+ * Yang tetap ditolak: angka desimal ambigu ("10,50" -> bukan 1050!) dan tulisan bebas ("10rb").
+ */
+export function normalizeRupiahInput(value, { minIDR = 1000, maxIDR = 10000000, label = 'Nominal' } = {}) {
+  const raw = String(value ?? '').trim();
+  if (!raw) throw new Error(`${label} kosong. Contoh: 10000 atau Rp10.000.`);
+  const body = raw
+    .replace(/[\r\n\t\u00a0]/g, ' ')
+    .replace(/^[Rr][Pp]\.?\s*/, '')
+    .replace(/\s+/g, '')
+    .replace(/\.(?=\d{3}(\D|$))/g, '')
+    .replace(/,(?=\d{3}(\D|$))/g, '');
+  if (/[.,]/.test(body)) {
+    throw new Error(`${label} harus angka rupiah penuh, contoh 10000 atau Rp10.000 (desimal tidak dipakai). Yang terbaca: "${raw.slice(0, 24)}".`);
+  }
+  const amount = Number(body);
+  if (!/^\d{1,12}$/.test(body) || !Number.isSafeInteger(amount) || amount <= 0) {
+    throw new Error(`${label} harus angka rupiah, contoh 10000 atau Rp10.000. Yang terbaca: "${raw.slice(0, 24)}".`);
+  }
+  if (amount < minIDR) throw new Error(`${label} minimal ${idr(minIDR)}.`);
+  if (amount > maxIDR) throw new Error(`${label} maksimal ${idr(maxIDR)}.`);
+  return amount;
+}
+
+export function parsePlainAmount(value, { minIDR = 1000, maxIDR = 1000000, label = 'Nominal' } = {}) {
+  const raw = String(value ?? '').trim();
+  if (!raw) throw new Error(`${label} kosong. Kirim angka bulat, contoh: 10000.`);
+  let body = raw
+    .replace(/[\r\n\t\u00a0\u2007\u202f\u200b]/g, ' ')
+    .replace(/^[Rr][Pp]\.?\s*/, '')
+    .replace(/\s+/g, '')
+    .replace(/[\uFF10-\uFF19]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFF10 + 48));
+  if (!body) throw new Error(`${label} harus angka bulat (contoh: 10000).`);
+  if (/[^0-9.,]/.test(body)) {
+    throw new Error(`${label} harus angka bulat penuh, contoh: 10000 (singkat "rb"/"juta" belum dikenali). Yang terbaca: "${raw.slice(0, 24)}".`);
+  }
+  if (!/^\d{1,12}$/.test(body)) {
+    const plain = body.replace(/[.,]/g, '');
+    if (/^\d{1,3}([.,]\d{3})+$/.test(body) && /^\d{1,12}$/.test(plain)) {
+      throw new Error(`${label} jangan pakai pemisah ribuan. Tulis ${plain} saja (tanpa titik/koma).`);
+    }
+    throw new Error(`${label} harus angka bulat (contoh: 10000). Yang terbaca: "${raw.slice(0, 24)}".`);
+  }
+  const amount = Number(body);
+  if (!Number.isSafeInteger(amount) || amount <= 0) throw new Error(`${label} harus lebih dari 0.`);
+  if (minIDR > 0 && amount < minIDR) throw new Error(`${label} minimal ${idr(minIDR)} (tulis ${minIDR}, tanpa titik).`);
+  if (amount > maxIDR) throw new Error(`${label} maksimal ${idr(maxIDR)} per kode (tulis ${maxIDR}).`);
+  return amount;
+}
+
+function readCodeRow(row) {
+  if (!row || typeof row !== 'object') return null;
+  const kind = CODE_KINDS[String(row.kind || 'saldo').toLowerCase()];
+  if (!kind) return null;
+  return {
+    code: String(row.code || '').toUpperCase(),
+    kind,
+    amountIDR: Number.isSafeInteger(Number(row.amountIDR)) && Number(row.amountIDR) > 0 ? Number(row.amountIDR) : null,
+    discountPercent: Number.isInteger(Number(row.discountPercent)) ? Number(row.discountPercent) : null,
+    tier: typeof row.tier === 'string' ? row.tier.toLowerCase() : null,
+    days: Number.isInteger(Number(row.days)) ? Number(row.days) : null,
+    maxUses: Number.isSafeInteger(Number(row.maxUses)) && Number(row.maxUses) > 0 ? Number(row.maxUses) : 1,
+    used: Number.isSafeInteger(Number(row.used)) ? Number(row.used) : 0,
+    note: String(row.note || '').slice(0, 120),
+    restrictUserId: row.restrictUserId ? String(row.restrictUserId) : null,
+    createdBy: String(row.createdBy || ''),
+    createdAt: String(row.createdAt || ''),
+    updatedAt: String(row.updatedAt || ''),
+  };
+}
+
+function envCodeRules(env = process.env) {
+  const rules = parseObject(env.STORE_REDEEM_CODES_JSON);
+  const out = {};
+  for (const [key, rule] of Object.entries(rules || {})) {
+    const code = String(key || '').trim().toUpperCase();
+    if (!CODE_KEY.test(code) || !rule || typeof rule !== 'object') continue;
+    const amount = numberAmount(rule.amountIDR);
+    out[code] = {
+      code, kind: 'saldo', amountIDR: amount && amount > 0 ? amount : null,
+      discountPercent: Number.isInteger(Number(rule.discountPercent)) ? Number(rule.discountPercent) : null,
+      tier: typeof rule.tier === 'string' ? rule.tier.toLowerCase() : null,
+      days: Number.isInteger(Number(rule.days)) ? Number(rule.days) : null,
+      maxUses: Number.isSafeInteger(Number(rule.maxUses)) && Number(rule.maxUses) > 0 ? Number(rule.maxUses) : 1,
+      source: 'env',
+    };
+  }
+  return out;
+}
+
+/** Semua kode aktif: gabungan STORE_REDEEM_CODES_JSON (warisan) + hasil /addcode. */
+export async function listRedeemCodes({ env = process.env, limit = 50 } = {}) {
+  return inspect(db => {
+    const dbCodes = db.redeemCodes.map(readCodeRow).filter(Boolean);
+    const envCodes = Object.values(envCodeRules(env));
+    const merged = [...dbCodes, ...envCodes];
+    const usedCount = code => db.redeemedVouchers.filter(row => row.code === code).length;
+    return merged.slice(0, Math.max(1, Number(limit) || 50)).map(row => ({ ...row, used: Math.max(Number(row.used) || 0, usedCount(row.code)) }));
+  }, env);
+}
+
+/**
+ * /addcode (owner-only). kind:
+ * - saldo  : { code, kind:'saldo', amount:'10000' }
+ * - diskon : { code, kind:'diskon', percent:'15', days:'30' }
+ * - tier   : { code, kind:'tier', tier:'pro' }  (harga/durasi ikut preset)
+ */
+export async function addRedeemCode(input = {}, { env = process.env, now = new Date().toISOString() } = {}) {
+  const ownerId = String(env.OWNER_CHAT_ID || '');
+  if (!ownerId || String(input.actorId ?? '') !== ownerId) throw new Error('Akses owner ditolak.');
+  const code = normalizeRedeemKey(input.code);
+  const kind = CODE_KINDS[String(input.kind || 'saldo').toLowerCase()];
+  if (!kind) throw new Error('Jenis kode harus saldo, diskon, atau tier.');
+  const maxUses = Number.isSafeInteger(Number(input.maxUses)) && Number(input.maxUses) > 0 ? Number(input.maxUses) : 1;
+  if (maxUses > 100000) throw new Error('Batas pakai maksimal 100000 per kode.');
+  const created = isoFrom(now);
+
+  return transact(db => {
+    const existing = db.redeemCodes.find(row => String(row.code).toUpperCase() === code);
+    if (existing && input.overwrite !== true) throw new Error(`Kode ${code} sudah ada. Pakai overwrite untuk menimpa (catatan audit tetap disimpan).`);
+    if (envCodeRules(env)[code]) throw new Error(`Kode ${code} sudah dipakai konfigurasi STORE_REDEEM_CODES_JSON. Pilih kode lain.`);
+    let row;
+    if (kind === 'saldo') {
+      const amountIDR = parsePlainAmount(input.amount, { minIDR: Number(env.ADDCODE_MIN_IDR ?? 1000), maxIDR: Number(env.ADDCODE_MAX_IDR || 1000000), label: 'Nominal saldo kode' });
+      row = { code, kind, amountIDR, maxUses, used: 0 };
+    } else if (kind === 'diskon') {
+      const percent = Number(input.percent);
+      if (!Number.isInteger(percent) || percent < 1 || percent > 90) throw new Error('Diskon harus angka bulat 1-90 (persen).');
+      const days = Number(input.days ?? 30);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('Masa berlaku diskon harus 1-3650 hari.');
+      row = { code, kind, discountPercent: percent, days, maxUses, used: 0 };
+    } else {
+      const tierKey = String(input.tier || '').trim().toLowerCase();
+      const preset = MEMBERSHIP_TIERS[tierKey];
+      if (!preset) throw new Error(`Paket tidak dikenal: ${tierKey || '(kosong)'}. Pilihan: ${Object.keys(MEMBERSHIP_TIERS).join(', ')}.`);
+      if (preset.aktif !== true) throw new Error(`Paket ${preset.label} belum diaktifkan (${preset.alasan || 'menunggu keputusan owner'}).`);
+      const days = Number(input.days ?? preset.days);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error('Masa berlaku paket harus 1-3650 hari.');
+      row = { code, kind, tier: tierKey, days, discountPercent: preset.discountPercent, maxUses, used: 0 };
+    }
+    const note = String(input.note || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 120);
+    const restrict = input.forUserId ? String(input.forUserId).trim() : null;
+    if (restrict && !/^\d{3,20}$/.test(restrict)) throw new Error('ID pembatasan pengguna harus angka.');
+    const saved = { ...row, note, restrictUserId: restrict, createdBy: ownerId, createdAt: existing?.createdAt || created, updatedAt: created };
+    if (existing) Object.assign(existing, saved); else db.redeemCodes.push(saved);
+    recordAudit(db, ownerId, existing ? 'update_redeem_code' : 'add_redeem_code', code, {
+      kind, amountIDR: saved.amountIDR || null, discountPercent: saved.discountPercent || null,
+      tier: saved.tier || null, days: saved.days || null, maxUses: saved.maxUses, note,
+      khususUser: saved.restrictUserId || null,
+    });
+    return saved;
+  }, env);
+}
+
+/** Hapus kode dari database (/addcode hapus). Kode dari env tidak bisa dihapus dari sini. */
+export async function deleteRedeemCode(code, actorId, { env = process.env, now = new Date().toISOString() } = {}) {
+  const ownerId = String(env.OWNER_CHAT_ID || '');
+  if (!ownerId || String(actorId ?? '') !== ownerId) throw new Error('Akses owner ditolak.');
+  const key = normalizeRedeemKey(code);
+  return transact(db => {
+    const index = db.redeemCodes.findIndex(row => String(row.code).toUpperCase() === key);
+    if (index === -1) {
+      if (envCodeRules(env)[key]) return { removed: false, reason: 'Kode ini berasal dari STORE_REDEEM_CODES_JSON; hapus lewat konfigurasi env, bukan dari bot.' };
+      return { removed: false, reason: `Kode ${key} tidak ditemukan.` };
+    }
+    const [row] = db.redeemCodes.splice(index, 1);
+    recordAudit(db, ownerId, 'delete_redeem_code', key, { kind: row.kind, amountIDR: row.amountIDR || null });
+    return { removed: true, code: key, row: readCodeRow(row) };
+  }, env);
+}
+
+/** Terapkan/perpanjang langganan paket. Stack: kedaluwarsa dihitung dari yang masih berlaku. */
+function applyMembership(db, user, { tier, days, at, ref, note, by = 'owner', actor = '' }) {
+  const preset = MEMBERSHIP_TIERS[tier];
+  const nowMs = timeMs(at);
+  const previousMs = user.membership?.expiresAt ? timeMs(user.membership.expiresAt) : 0;
+  const stacked = previousMs > nowMs;
+  const baseMs = stacked ? previousMs : nowMs;
+  const added = Math.max(1, Number(days) || preset.days || 30);
+  const expiresAt = new Date(baseMs + added * 86400000).toISOString();
+  const grants = Array.isArray(user.membership?.grants) ? user.membership.grants : [];
+  user.membership = {
+    tier,
+    label: preset.label,
+    discountPercent: preset.discountPercent ?? 0,
+    startedAt: user.membership?.startedAt || at,
+    expiresAt,
+    lastGrantAt: at,
+    grants: [...grants, { at, days: added, by, ref: ref || null, note: String(note || '').slice(0, 120) }].slice(-20),
+  };
+  return { tier, label: preset.label, days: added, expiresAt, previousExpiresAt: stacked ? new Date(previousMs).toISOString() : null, discountPercent: preset.discountPercent ?? 0 };
+}
+
+/**
+ * /give tier <userId> <paket> [hari] (owner-only).
+ * Target wajib user yang PERNAH menghubungi bot toko; masa berlaku ditumpuk (stack).
+ */
+export async function grantMembership({ userId, tier, days, actorId, env = process.env, now = new Date().toISOString(), reason = '' } = {}) {
+  const ownerId = String(env.OWNER_CHAT_ID || '');
+  if (!ownerId || String(actorId ?? '') !== ownerId) throw new Error('Akses owner ditolak.');
+  const target = String(userId || '').trim();
+  if (!/^\d{3,20}$/.test(target)) throw new Error('ID Telegram harus angka, contoh: /give tier 123456789 pro.');
+  const tierKey = String(tier || '').trim().toLowerCase();
+  const preset = MEMBERSHIP_TIERS[tierKey];
+  if (!preset) throw new Error(`Paket tidak dikenal: ${tierKey || '(kosong)'}. Pilihan: ${Object.keys(MEMBERSHIP_TIERS).join(', ')}.`);
+  if (preset.aktif !== true) throw new Error(`Paket ${preset.label} belum diaktifkan (${preset.alasan || 'menunggu keputusan owner'}).`);
+  const added = Number(days ?? preset.days);
+  if (!Number.isInteger(added) || added < 1 || added > 3650) throw new Error('Masa berlaku harus angka bulat 1-3650 hari.');
+  const at = isoFrom(now);
+  return transact(db => {
+    const user = userById(db, target);
+    if (!user) throw new Error('User ID belum pernah menghubungi bot toko. Suruh user kirim /start dulu, lalu ulangi.');
+    const granted = applyMembership(db, user, { tier: tierKey, days: added, at, ref: `GRANT-${at.slice(0, 10).replaceAll('-', '')}-${tierKey}`, note: reason, by: 'owner', actor: ownerId });
+    pushLedger(db, { userId: user.id, type: 'membership_grant', amount: 0, ref: `owner-${at.slice(0, 10)}`, note: `Owner memberi paket ${preset.label} ${added} hari${reason ? ` (${String(reason).slice(0, 60)})` : ''}` });
+    recordAudit(db, ownerId, 'grant_membership', user.id, { tier: tierKey, days: added, expiresAt: granted.expiresAt, previousExpiresAt: granted.previousExpiresAt, note: String(reason || '').slice(0, 120) });
+    return { userId: user.id, ...granted };
+  }, env);
+}
+
+/** Status paket user (null kalau tidak ada / sudah lewat masa tenggang). */
+export async function getMembership(userId, { env = process.env, now = new Date().toISOString() } = {}) {
+  return inspect(db => describeMembership(userById(db, userId), now), env);
+}
+export function describeMembership(user, now = new Date().toISOString()) {
+  const membership = user?.membership;
+  if (!membership?.tier || !membership.expiresAt) return null;
+  const expiresMs = timeMs(membership.expiresAt);
+  const nowMs = timeMs(now);
+  const preset = MEMBERSHIP_TIERS[membership.tier];
+  return {
+    tier: membership.tier,
+    label: preset?.label || membership.label || membership.tier,
+    discountPercent: preset?.aktif === true ? (preset.discountPercent ?? membership.discountPercent ?? 0) : 0,
+    expiresAt: membership.expiresAt,
+    active: expiresMs > nowMs,
+    expired: expiresMs <= nowMs,
+    remainingDays: Math.max(0, Math.ceil((expiresMs - nowMs) / 86400000)),
+    graceUntil: new Date(expiresMs + MEMBERSHIP_GRACE_DAYS_DEFAULT * 86400000).toISOString(),
+  };
+}
+function graceDays(value, fallback) { const n = Number(value); return Number.isInteger(n) && n >= 0 ? n : fallback; }
+
+/**
+ * Auto-revoke: bersihkan CATATAN paket yang sudah lewat masa tenggang (default 3 hari).
+ * Sengaja hanya menghapus field membership/discount di telegram-store.json;
+ * tidak pernah menghapus file data/ (sesi, pairing WhatsApp, riwayat download).
+ */
+export async function revokeExpiredMemberships({ env = process.env, now = new Date().toISOString(), graceDaysOverride = null } = {}) {
+  const grace = graceDaysOverride !== null && Number.isInteger(Number(graceDaysOverride))
+    ? Number(graceDaysOverride)
+    : graceDays(Number(env.MEMBERSHIP_GRACE_DAYS), MEMBERSHIP_GRACE_DAYS_DEFAULT);
+  const at = isoFrom(now);
+  const atMs = timeMs(at);
+  return transact(db => {
+    const revoked = [];
+    for (const user of db.users) {
+      const membership = user.membership;
+      if (!membership?.expiresAt) continue;
+      const expiresMs = timeMs(membership.expiresAt);
+      if (expiresMs + grace * 86400000 > atMs) continue;
+      revoked.push({ userId: user.id, tier: membership.tier || null, expiresAt: membership.expiresAt });
+      delete user.membership;
+      if (user.discount?.sourceCode && timeMs(user.discount.expiresAt) + grace * 86400000 <= atMs) delete user.discount;
+      user.updatedAt = at;
+      recordAudit(db, 'sistem', 'membership_revoke', user.id, { tier: revoked.at(-1).tier, expiresAt: revoked.at(-1).expiresAt, graceDays: grace, scope: 'catatan-paket-saja' });
+    }
+    return { revoked, checked: db.users.length, graceDays: grace, at };
+  }, env);
+}
+
+/** Diskon efektif user: ambil yang paling menguntungkan (paket aktif vs kupon kode). */
+export function effectiveDiscountPercent(user, now = new Date().toISOString()) {
+  const nowMs = timeMs(now);
+  const membership = user?.membership;
+  const fromTier = membership?.expiresAt && timeMs(membership.expiresAt) > nowMs ? Number(MEMBERSHIP_TIERS[membership.tier]?.discountPercent ?? membership.discountPercent) || 0 : 0;
+  const coupon = user?.discount;
+  const fromCoupon = coupon?.expiresAt && timeMs(coupon.expiresAt) > nowMs ? Number(coupon.percent) || 0 : 0;
+  return Math.min(90, Math.max(fromTier, fromCoupon));
+}
+
+/** Akses fitur anime per user (fitur hanya ada di bot owner; owner yang mengirim/membagikan). */
+export async function setAnimeAccess({ userId, actorId, allowed = true, days = 30, env = process.env, now = new Date().toISOString(), note = '' } = {}) {
+  const ownerId = String(env.OWNER_CHAT_ID || '');
+  if (!ownerId || String(actorId ?? '') !== ownerId) throw new Error('Akses owner ditolak.');
+  const target = String(userId || '').trim();
+  if (!/^\d{3,20}$/.test(target)) throw new Error('ID Telegram harus angka, contoh: /give anime 123456789 waifu.');
+  const added = Number(days);
+  if (!Number.isInteger(added) || added < 1 || added > 3650) throw new Error('Masa berlaku akses harus 1-3650 hari.');
+  const at = isoFrom(now);
+  return transact(db => {
+    const user = userById(db, target);
+    if (!user) throw new Error('User ID belum pernah menghubungi bot toko. Suruh user kirim /start dulu, lalu ulangi.');
+    const nowMs = timeMs(at);
+    const previousMs = user.animeAccess?.expiresAt ? timeMs(user.animeAccess.expiresAt) : 0;
+    if (!allowed) { delete user.animeAccess; user.updatedAt = at; recordAudit(db, ownerId, 'revoke_anime_access', user.id, { allowed: false }); return { userId: user.id, allowed: false, expiresAt: null }; }
+    user.animeAccess = {
+      allowed: true,
+      grantedBy: ownerId,
+      grantedAt: at,
+      expiresAt: new Date(Math.max(nowMs, previousMs) + added * 86400000).toISOString(),
+      note: String(note || '').replace(/[\r\n\t]+/g, ' ').slice(0, 120),
+    };
+    user.updatedAt = at;
+    recordAudit(db, ownerId, 'grant_anime_access', user.id, { days: added, expiresAt: user.animeAccess.expiresAt, note: user.animeAccess.note });
+    return { userId: user.id, allowed: true, expiresAt: user.animeAccess.expiresAt };
+  }, env);
+}
+
+export async function getAnimeAccess(userId, { env = process.env, now = new Date().toISOString() } = {}) {
+  return inspect(db => {
+    const access = userById(db, userId)?.animeAccess;
+    if (!access?.expiresAt) return null;
+    return { allowed: access.allowed === true && timeMs(access.expiresAt) > timeMs(now), expiresAt: access.expiresAt, grantedBy: access.grantedBy || null };
+  }, env);
 }

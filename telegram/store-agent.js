@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fetchAnimeImage } from '../bot/src/anime-image.js';
-import {
+import { normalizeRupiahInput,
   STORE_DURATIONS, STORE_PLANS, STORE_TIERS, adminStoreLists, attachStorePaymentProof, claimStoreDepositPayment,
   claimStoreOrderPayment, createStoreDeposit, createStoreOrder, createStoreTransfer,
   getStoreBalance, getStoreCatalog, getAvailableStoreStock, getStorePaymentDestination, getStorePrice,
@@ -165,10 +165,17 @@ async function completeTextFlow(message,update,opts){const userId=String(message
       if(!result?.ok)return sendText(opts.token,chatId,`${result?.error||'Kode tidak dapat digunakan.'}\nCoba kode lain atau ketik /menu.`,opts.fetchImpl,backMenu());
       await setStoreFlow(userId,null,{env:opts.env});
       const added=Number(result.amountIDR)||0;
+      if(result.kind==='tier'){
+        return sendText(opts.token,chatId,`Kode berhasil. Paket ${result.tier} aktif sampai ${String(result.expiresAt||'').slice(0,10)}.${result.previousExpiresAt?` Sisa paket lama ditumpuk (sebelumnya ${result.previousExpiresAt.slice(0,10)}).`:''} Diskon ${result.discountPercent||0}% berlaku saat checkout.`,opts.fetchImpl,backMenu());
+      }
+      if(result.kind==='diskon'){
+        return sendText(opts.token,chatId,`Kode berhasil. Diskon ${result.discountPercent||0}% aktif sampai ${String(result.expiresAt||'').slice(0,10)}. Diskon dipakai otomatis saat checkout.`,opts.fetchImpl,backMenu());
+      }
       return sendText(opts.token,chatId,result.duplicate?`Kode itu sudah pernah kamu pakai sebelumnya. Saldo tidak bertambah dua kali (Rp${added.toLocaleString('id-ID')}).`:`Kode berhasil digunakan. Saldo bertambah ${money(added)}. Cek saldo dengan Profil & Saldo.`,opts.fetchImpl,backMenu());}catch(error){return sendText(opts.token,chatId,`${error.message}\nCoba kode lain atau tekan Batal.`,opts.fetchImpl,buttons([[{text:'Batal',callback:'menu:home'}]]));}
   }
   if(user.flow.type==='deposit-amount'){
-    const amount=Number(text.replace(/[^\d]/g,''));try{if(!Number.isSafeInteger(amount)||amount<1000||amount>10000000)throw new Error('Nominal harus Rp1.000–Rp10.000.000.');await setStoreFlow(userId,{type:'deposit-method',amountIDR:amount},{env:opts.env});return showDepositMethods(chatId,userId,amount,opts,update.update_id);}catch(error){return sendText(opts.token,chatId,`${error.message}\nMasukkan angka lagi atau tekan Batal.`,opts.fetchImpl,buttons([[{text:'Batal',callback:'menu:home'}]]));}
+    let amount;try{amount=normalizeRupiahInput(text,{minIDR:1000,maxIDR:10000000,label:'Nominal deposit'});}catch(error){return sendText(opts.token,chatId,`Nominal deposit ditolak: ${String(error?.message||error).slice(0,160)}\nBalas angka lagi (contoh: 10000 atau Rp10.000), atau /batal.`);}
+    try{await setStoreFlow(userId,{type:'deposit-method',amountIDR:amount},{env:opts.env});return showDepositMethods(chatId,userId,amount,opts,update.update_id);}catch(error){return sendText(opts.token,chatId,`${error.message}\nMasukkan angka lagi atau tekan Batal.`,opts.fetchImpl,buttons([[{text:'Batal',callback:'menu:home'}]]));}
   }
   return null;
 }
