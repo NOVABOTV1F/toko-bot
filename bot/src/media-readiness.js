@@ -18,6 +18,12 @@ function defaultProbe(command, args) {
   }
 }
 
+/** Label aman: hanya token target yang boleh muncul, bukan nilai lain. */
+const activeImpersonateLabel = env => {
+  const value = String(env.YT_DLP_IMPERSONATE || '').trim();
+  return value && !/^(0|false|off|none)$/i.test(value) ? value.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40) : 'KOSONG';
+};
+
 const flag = (name, value) => `${name}: ${String(value).trim() ? 'terisi' : 'KOSONG'}`;
 
 /**
@@ -47,15 +53,35 @@ export async function mediaReadiness({ env = process.env, probeImpl = defaultPro
   }
   rows.push(`💾 Disk kosong: ${freeDisk == null ? 'tidak terbaca' : `${mb(freeDisk)} MB`} (minimal aman ${mb(limits.minFreeDiskBytes)} MB)`);
   rows.push(`🚧 Batas (${limits.channel === 'whatsapp' ? 'WhatsApp' : 'Telegram'}): worker ${limits.maxActiveJobs}, antrean maks ${limits.maxQueuedJobs}, MP3 maks ${limits.maxAudioMb ?? limits.maxDownloadMb} MB (${limits.maxAudioMinutes} menit), MP4 maks ${limits.maxVideoMb ?? limits.maxDownloadMb} MB, kirim ${limits.sendLimitMb} MB${limits.smokeTest ? ' · SMOKE_TEST_MODE aktif (batas kecil)' : ''}.`);
+  rows.push(`🔑 Layanan media online: ${flag('NAZE_API_KEY', env.NAZE_API_KEY)} · ${flag('DKEY_API_KEY', env.DKEY_API_KEY)} (isi di linadigital.env, restart setelahnya)`);
+  rows.push(`🎯 YT_DLP_IMPERSONATE: ${activeImpersonateLabel(env)}`);
   rows.push(`👤 Owner WA: ${flag('OWNER_NUMBER', env.OWNER_NUMBER)} (format digit, contoh 628xxxxxxxxxx).`);
   rows.push(`📝 Mode bot: ${String(env.BOT_MODE || 'private').trim().toLowerCase()} · prefix ${String(env.BOT_PREFIX || '.').slice(0, 4)} · pendaftaran media: ${registeredCount == null ? 'tidak terbaca' : `${registeredCount} pengguna aktif`}.`);
+
+  const impersonate = probeImpl(ytDlp, ['--impersonate', 'list']);
+  const impersonateText = String(impersonate.out || impersonate.detail || '');
+  const impersonateTargets = impersonate.ok
+    ? impersonateText.split(/\r?\n/)
+      .map(line => line.trim().split(/\s+/)[0])
+      .filter(token => /^(chrome|safari|edge|firefox|opera|brave|vivaldi|tick|tor)[-_]/i.test(token))
+    : [];
+  const activeImpersonate = String(env.YT_DLP_IMPERSONATE || '').trim();
 
   if (missing.length) {
     rows.push(`⚠️ Penyebab paling mungkin: ${missing.join(', ')} belum terpasang di host. Jalankan "bash install-tools.sh --install" (atau apt install ffmpeg) lalu restart bot.`);
   } else {
     rows.push('ℹ️ Tool siap. Jika .play tetap gagal, perhatikan pesan per langkah (MP4/MP3/lirik): biasanya karena sumber privat, Community Post (bukan video), atau stream tidak tersedia.');
   }
-  return { ok: missing.length === 0, missing, tools, limits, freeDisk, rows };
+  if (!missing.length) {
+    if (impersonateTargets.length) {
+      rows.push(activeImpersonate && !/^(0|false|off|none)$/i.test(activeImpersonate)
+        ? `🎭 curl_cffi: ada (${impersonateTargets.length} target), bot pakai --impersonate ${activeImpersonate.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40)}`
+        : `🎭 curl_cffi: ada (${impersonateTargets.length} target) tapi YT_DLP_IMPERSONATE kosong → isi "chrome-131" lalu restart supaya TikTok tidak kena 403`);
+    } else {
+      rows.push('🎭 curl_cffi: TIDAK ADA → TikTok/Shorts akan HTTP 403 (yt-dlp butuh browser impersonation). Pasang gratis: pipx inject yt-dlp curl_cffi, atau python3 -m pip install -U "yt-dlp[default]" curl_cffi. Cek ulang: yt-dlp --impersonate list');
+    }
+  }
+  return { ok: missing.length === 0, missing, tools, limits, freeDisk, impersonateTargets, rows };
 }
 
 export function formatMediaReadiness(report) {

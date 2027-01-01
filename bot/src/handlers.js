@@ -122,7 +122,7 @@ async function deliverDownload(sock,jid,msg,arg,{includeVideo=true,withLyrics=fa
    sendLyrics:timed=>sock.sendMessage(jid,{document:Buffer.from(timed.lrc,'utf8'),mimetype:'text/plain',fileName:lrcFilename(timed.title||titleHint),caption:`Lirik bertimestamp${timed.artist?` \u00B7 ${String(timed.artist).slice(0,80)}`:''}.`},{quoted:msg}),
   });
  },'download',opts).catch(error=>{
-  const reason=String(error?.message||error||'gagal').replace(/[\r\n]+/g,' ').slice(0,200);
+  const reason=String(error?.message||error||'gagal').replace(/[\r\n]+/g,' ').slice(0,300);
   return notify(`Unduhan tidak dijalankan: ${reason}. Kalau pesan menyebut yt-dlp/ffmpeg tidak ada, owner jalankan "bash install-tools.sh --install" lalu restart bot (cek: .mediacek).`);
  });
 }

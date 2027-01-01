@@ -36,14 +36,89 @@ export function audioQualityForDuration(durationSeconds, sendSafeBytes) {
   if (!Number.isFinite(kbps) || kbps < 32) return null; // di bawah 32 Kbps hasilnya sudah tidak layak
   return `${Math.min(192, kbps)}K`;
 }
-function detailFor(error) {
-  return String(error?.stderr || error?.message || '')
+const NOISE = /\s*(?:\[\w[\w.-]*\]\s*)?(?:ERROR|WARNING|DEBUG|INFO):\s*/gi;
+
+/** Aman untuk user: buang baris log yt-dlp mentah, token, dan URL, sisakan inti pesan. */
+export function detailFor(error) {
+  return String(error?.stderr || error?.stdout || error?.message || '')
     .replace(/https?:\/\/\S+/gi, '[tautan disamarkan]')
     .replace(/\b\d{8,10}:[A-Za-z0-9_-]{25,}\b/g, '[token disamarkan]')
-    .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(-240);
+    .replace(/\b[0-9a-f]{32,40}\b/gi, '[id disamarkan]')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(NOISE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(-240);
 }
 
-function friendlyFailure(errors, source, audio, limits) {
+/**
+ * Klasifikasi kegagalan yt-dlp jadi pesan yang bisa ditindaklanjuti.
+ * Dipakai juga oleh diagnose & bot supaya user tidak pernah melihat stderr mentah.
+ * Entri baru: { pattern, kind, user, owner } (user = boleh dikirim ke chat, owner = catatan internal).
+ */
+export const DOWNLOAD_FAILURE_KINDS = [
+  {
+    pattern: /no impersonate target is available|impersonation|curl_cffi|missing optional dependenc/i,
+    kind: 'IMPERSONATION',
+    user: 'Sumber ini menolak bot (butuh komponen curl_cffi di server, belum dipasang). TikTok/Shorts sering balas 403. Coba tautan YouTube.',
+    owner: 'Pasang curl_cffi ke environment yt-dlp: deteksi `command -v yt-dlp; python3 -m pip show yt-dlp | head -3; pipx list | grep -i yt-dlp`, lalu `pipx inject yt-dlp curl_cffi` (pipx) atau `python3 -m pip install -U "yt-dlp[default]" curl_cffi` (pip). Verifikasi: `yt-dlp --impersonate list` lalu set YT_DLP_IMPERSONATE=chrome-131 dan restart bot.',
+  },
+  {
+    pattern: /http error 403|403 forbidden|got http error 403/i,
+    kind: 'BLOCKED_403',
+    user: 'Sumber menolak akses (HTTP 403). Untuk TikTok/Shorts biasanya server belum punya curl_cffi. Coba tautan publik lain.',
+    owner: 'Cek `node scripts/diagnose-toko.js` bagian KOMPONEN UNDUH; pasang curl_cffi lalu set YT_DLP_IMPERSONATE.',
+  },
+  {
+    pattern: /http error 429|too many requests|rate limit/i,
+    kind: 'RATE_LIMIT',
+    user: 'Sumber lagi membatasi permintaan (terlalu sering). Tunggu beberapa menit lalu coba lagi, ya.',
+    owner: 'Rate limit dari sisi sumber; pertimbangkan jeda antar job lewat resource-queue.',
+  },
+  {
+    pattern: /video unavailable|not a valid url|page could not be found|item is unavailable|private video|login required|sign in to confirm/i,
+    kind: 'SOURCE_UNAVAILABLE',
+    user: 'Tautan tidak bisa diambil: mungkin privat, dihapus, butuh login, atau bukan video langsung (mis. Community Post).',
+    owner: 'Minta user kirim tautan video/posting yang berisi video tertanam.',
+  },
+  {
+    pattern: /temporary failure in name resolution|enotfound|eai_again|network is unreachable|econnreset|etimedout|socket hang up/i,
+    kind: 'NETWORK',
+    user: 'Server sedang tidak bisa menghubungi sumber itu (masalah jaringan/DNS). Coba lagi sebentar.',
+    owner: 'Cek keluar DNS/HTTPS dari server: `node scripts/diagnose-toko.js --online`.',
+  },
+  {
+    pattern: /unsupported url|extractor.*not found|no extractor|unable to extract/i,
+    kind: 'UNSUPPORTED',
+    user: 'Sumber ini belum didukung downloader. Yang sudah dicoba: YouTube (termasuk Shorts), TikTok, dan host umum lain.',
+    owner: 'Kalau host ini perlu didukung, cek `yt-dlp --list-extractors | grep -i <host>` dan upgrade yt-dlp.',
+  },
+];
+
+/**
+ * Kembalikan { kind, user, owner, detail } untuk satu stderr/message yt-dlp.
+ * Pencocokan pola memakai teks penuh (detail hanya untuk log, sudah disanitasi).
+ */
+export function classifyDownloadFailure(error) {
+  const raw = String(error?.stderr || error?.stdout || error?.message || error || '');
+  const detail = detailFor(error);
+  for (const entry of DOWNLOAD_FAILURE_KINDS) {
+    if (entry.pattern.test(raw) || entry.pattern.test(detail)) return { ...entry, detail };
+  }
+  return { kind: 'UNKNOWN', user: null, owner: null, detail };
+}
+
+/** Pesan aman untuk user; tidak pernah berisi stderr mentah atau jejak error. */
+export function friendlyDownloadFailure(error, fallback = 'Unduhan lokal gagal. Coba tautan publik lain, atau kirim tautan YouTube/Shorts sebagai tes.') {
+  const info = classifyDownloadFailure(error);
+  return info.user || fallback;
+}
+
+function rawDetailFor(errors) {
+  return (errors || []).map(error => String(error?.stderr || error?.stdout || error?.message || '')).join('\n').slice(-6000);
+}
+
+function friendlyFailure(errors, source, audio, limits, logger = console) {
   const detail = detailFor(errors.at(-1));
   if (/requested format is not available/i.test(detail)) {
     return `Stream yang diminta tidak tersedia untuk tautan ini (semua format fallback yt-dlp sudah dicoba). Kemungkinan video privat, dihapus, dibatasi wilayah/umur, atau hanya tersedia format yang tidak bisa digabung di server. ${audio ? 'Coba tautan lain atau format MP4.' : 'Coba tautan lain.'}`;
@@ -60,13 +135,23 @@ function friendlyFailure(errors, source, audio, limits) {
     const hint = !audio && limits.channel !== 'whatsapp' ? ' Untuk video yang lebih besar, pakai bot WhatsApp atau minta audio saja (.mp3).' : '';
     return `Tidak ada stream yang muat di batas ${via} ${cap} MB. Coba sumber yang lebih pendek atau resolusi lebih rendah.${hint}`;
   }
-  return `Unduhan lokal yt-dlp gagal${detail ? `: ${detail}` : ''}`;
+  const info = classifyDownloadFailure({ stderr: rawDetailFor(errors) });
+  if (info.kind !== 'UNKNOWN') {
+    logger.warn?.(`[unduh] ${info.kind}: ${info.detail.slice(0, 160)}`);
+    return info.user;
+  }
+  // Path lama: pesan yang sudah kita kenal tetap diprioritaskan di atas klasifikasi umum.
+  logger.warn?.(`[unduh] kegagalan tidak terklasifikasi: ${info.detail.slice(0, 160)}`);
+  return 'Unduhan lokal yt-dlp gagal karena alasan yang belum dikenali. Tautan, ukuran, dan format sudah dicoba. Coba sumber publik lain atau laporkan ke owner (log server menyimpan detailnya).';
 }
+
 
 /** Metadata ringan sebelum unduhan (durasi + judul) supaya pembatalan dini hemat bandwidth. */
 async function probeSource(source, { env = process.env, execImpl = exec, isYouTubeUrl = isYouTube(source) } = {}) {
   const bin = String(env.YT_DLP_PATH || 'yt-dlp').trim() || 'yt-dlp';
   const args = ['--no-playlist', '--skip-download', '--no-warnings', '--print', '%(duration)s\t%(title)s\t%(filesize)s'];
+  const impersonate = String(env.YT_DLP_IMPERSONATE || '').trim();
+  if (impersonate && !/^(0|false|off|none)$/i.test(impersonate)) args.push('--impersonate', impersonate);
   if (isYouTubeUrl) args.push('--js-runtimes', 'node');
   args.push(source);
   const { stdout } = await execImpl(bin, args, {
@@ -174,6 +259,8 @@ async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_R
         '--socket-timeout', '25', '--retries', '1', '-f', entry.selector,
         '-o', template, '--print', 'after_move:filepath',
       ];
+      const impersonate = String(env.YT_DLP_IMPERSONATE || '').trim();
+      if (impersonate && !/^(0|false|off|none)$/i.test(impersonate)) args.push('--impersonate', impersonate);
       if (isYouTube(source)) args.push('--js-runtimes', 'node');
       if (audio) args.push('-x', '--audio-format', 'mp3', '--audio-quality', audioQuality || String(env.MP3_AUDIO_QUALITY || '128K'));
       else args.push('--merge-output-format', 'mp4');
@@ -280,7 +367,7 @@ async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_R
       }
       return { ...(await finish(oversize)), formatSelector: null };
     }
-    throw new Error(friendlyFailure(failures, source, audio, limits));
+    throw new Error(friendlyFailure(failures, source, audio, limits, logger));
   } finally {
     await fs.rm(jobDir, { recursive: true, force: true }).catch(() => {});
   }

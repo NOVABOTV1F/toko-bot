@@ -42,6 +42,79 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 - API key belum otomatis disediakan. Agent pribadi baru berjalan setelah owner menyiapkan setidaknya satu dari tiga provider key melalui panel privat.
 - **Telegram owner-agent:** tersedia polling untuk Pterodactyl/Node persisten dan webhook Vercel opsional. Fitur owner: chat AI natural, waktu WIB, cek website publik, baca file raw GitHub publik, menu/status, provider/key status tersamar, pencarian web/YouTube, unduh media, cuaca BMKG, terjemahan, kamus, game, generate gambar, sticker/olah foto-video. Agent hanya membalas DM pemilik; fitur moderasi/grup tidak berjalan. Fitur media butuh ffmpeg/yt-dlp; unduhan Telegram diproses lokal/layanan eksternal dan batas file Telegram sekitar 20 MB untuk input, 50 MB untuk kirim. `.play` memakai LRCLIB untuk mencari LRC tersinkron dan hanya mengirim bila timestamp tersedia. AI/media tetap butuh layanan dan koneksi luar. State game/aturan grup tersimpan di proses/folder `data/` pada host persisten. Gmail/YouTube OAuth per pengguna, kendali Chrome, akses GitHub privat, moderasi desahan otomatis, serta pemulihan deskripsi grup belum tersedia. Belum ada token nyata yang dipasang atau uji koneksi live.
 
+## Komponen tambahan untuk TikTok / Shorts (curl_cffi, gratis)
+
+TikTok (termasuk link `vt.tiktok.com` dan Shorts tertentu) menolak permintaan otomatis dari
+server baru dengan **HTTP 403**, dan yt-dlp versi berapa pun tetap gagal kalau lingkungan
+Python-nya tidak punya paket impersonation `curl_cffi`. Ini bukan bug bot dan bukan layanan
+berbayar — cuma dependensi opsional yt-dlp.
+
+Deteksi dulu yt-dlp terpasang lewat apa (yang mana pun boleh, asal **sama** dengan
+environment yt-dlp):
+
+```bash
+command -v yt-dlp
+python3 -m pip show yt-dlp 2>/dev/null | head -3
+pipx list 2>/dev/null | grep -i yt-dlp
+```
+
+Lalu pasang:
+
+```bash
+# kalau yt-dlp dipasang via pipx
+pipx inject yt-dlp curl_cffi
+
+# kalau yt-dlp dipasang via pip / python3 -m pip
+python3 -m pip install -U "yt-dlp[default]" curl_cffi
+```
+
+Verifikasi dan aktifkan:
+
+```bash
+yt-dlp --impersonate list          # harus muncul target seperti chrome-131
+yt-dlp -F "https://vt.tiktok.com/<link>"   # tes manual, tidak boleh 403 lagi
+```
+
+Isi `YT_DLP_IMPERSONATE=chrome-131` di `linadigital.env`, lalu restart bot supaya yt-dlp
+dipanggil dengan `--impersonate`. Kalau variabel itu kosong, bot tidak menambahkan flag
+(aman untuk yt-dlp lama atau lingkungan tanpa curl_cffi).
+
+Cek kondisi server dari bot atau terminal:
+
+```bash
+cd ~/toko-bot && node scripts/diagnose-toko.js    # bagian "KOMPONEN UNDUHAN"
+# atau dari chat: .mediacek (WhatsApp)
+```
+
+Output yang berarti:
+
+- `impersonation: ADA (N target ...)` → curl_cffi sudah kebaca; kalau `YT_DLP_IMPERSONATE`
+  masih kosong, isi lalu restart.
+- `impersonation: TIDAK ADA (curl_cffi belum terpasang ...)` → jalankan perintah di atas.
+- `yt-dlp: TIDAK JALAN` → yt-dlp tidak ada di PATH yang dipakai proses bot (periksa
+  `YT_DLP_PATH`).
+
+Pesan ke user sudah disaring: kegagalan yt-dlp tidak lagi menampilkan stderr mentah
+(`ERROR:`/`WARNING:`/ID video), melainkan penjelasan singkat seperti
+"sumber menolak akses (HTTP 403), butuh curl_cffi di server". Detail mentah tetap masuk
+log server supaya bisa dicek tanpa dibocorkan ke chat.
+
+## Layanan media opsional (fallback) dan caramengisinya
+
+| Nama variabel | Isi | Efek kalau kosong |
+| --- | --- | --- |
+| `NAZE_API_KEY` | key layanan NaZe (lihat docsprovider di repo) | jalur cadangan `.genefoto` / unduhan online mati; bot balas **"Layanan media belum dikonfigurasi oleh owner"** |
+| `DKEY_API_KEY` | key DKey (sticker/audio/media tambahan) | fitur yang bergantung DKey tidak jalan, bot bilang belum dikonfigurasi |
+| `YT_DLP_PATH` | path yt-dlp bila tidak di PATH standar | bot pakai `yt-dlp` dari PATH |
+| `FFMPEG_PATH`, `FFPROBE_PATH` | path ffmpeg/ffprobe non-standar | pakai `ffmpeg`/`ffprobe` dari PATH |
+| `YT_DLP_IMPERSONATE` | contoh `chrome-131` (lihat bagian curl_cffi) | flag tidak dikirim, TikTok/Shorts kena 403 |
+| `MENU_IMAGE`, `MENU_IMAGE_URL`, `MENU_AUDIO`, `MENU_AUDIO_URL` | aset menu | menu teks polos tanpa gambar/audio |
+| `AI_GEMINI_KEY_1..3`, `AI_GROQ_KEY_1..2`, `AI_OPENROUTER_KEY_1..2` + `AI_*_ACTIVE_SLOT` | key AI per slot | balasan AI balas **"Layanan AI belum dikonfigurasi oleh owner"** |
+
+Isi nilainya **langsung di `linadigital.env` di server** (jangan pernah lewat chat), lalu
+`chmod 600 linadigital.env` dan restart penuh. `node scripts/diagnose-toko.js` hanya
+menampilkan `terisi`/`KOSONG`, tidak pernah isinya.
+
 ## Perintah owner baru (batch voucher, tier, anime)
 
 Semuanya **owner-only** (harus `OWNER_CHAT_ID` yang cocok, dibaca saat proses start — jadi

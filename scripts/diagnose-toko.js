@@ -10,6 +10,7 @@
  */
 import fs from 'node:fs/promises';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { enabledServices, telegramStartupDiagnostics } from './service-config.js';
@@ -41,6 +42,64 @@ export function buildConfigLines(env = process.env) {
   lines.push(`- PORT: ${env.PORT || '(kosong, default 3000)'} · NODE_ENV: ${env.NODE_ENV || '(kosong)'}`);
   lines.push(`- service yang akan dijalankan npm start: ${enabledServices(env).map(([label]) => label).join(', ') || '(tidak ada!)'}`);
   for (const warning of telegramStartupDiagnostics(env)) lines.push(`- catatan: ${warning}`);
+  return lines;
+}
+
+/** Probe perintah lokal: hanya baris pertama output, tanpa isi environment. */
+export function runToolProbe(command, args = [], { timeoutMs = 15000 } = {}) {
+  try {
+    const result = spawnSync(command, args, { encoding: 'utf8', timeout: timeoutMs, windowsHide: true });
+    if (result.error) return { ok: false, code: result.error.code || 'spawn-gagal', out: '', err: String(result.error.message || '').slice(0, 160) };
+    const out = String(result.stdout || '');
+    const err = String(result.stderr || '');
+    if (result.status !== 0) return { ok: false, code: `keluar-${result.status}`, out, err: err.replace(/[\r\n]+/g, ' ').trim().slice(0, 160) };
+    return { ok: true, code: 'ok', out, err: '' };
+  } catch (error) {
+    return { ok: false, code: 'gagal', out: '', err: String(error?.message || error).slice(0, 160) };
+  }
+}
+
+/**
+ * Kesiapan yt-dlp: versi, ffmpeg, dan kemampuan browser impersonation (curl_cffi).
+ * Tanpa kemampuan ini TikTok/Shorts akan balas HTTP 403, jadi wajib dilaporkan.
+ * Nilai rahasia tidak pernah ikut tercetak.
+ */
+export function buildToolingLines({ env = process.env, probeImpl = runToolProbe } = {}) {
+  const ytDlp = String(env.YT_DLP_PATH || 'yt-dlp').trim() || 'yt-dlp';
+  const lines = ['KOMPONEN UNDUHAN (yt-dlp / ffmpeg / impersonation)'];
+  const version = probeImpl(ytDlp, ['--version']);
+  if (!version.ok) {
+    lines.push(`- yt-dlp: TIDAK JALAN (${version.code}${version.err ? ` · ${version.err.slice(0, 80)}` : ''}) → unduhan lokal mustahil; pasang lewat "bash install-tools.sh --install"`);
+  } else {
+    lines.push(`- yt-dlp: ${(String(version.out).trim().split(/\r?\n/)[0] || '?').slice(0, 40)}`);
+  }
+  for (const [name, bin] of [['ffmpeg', env.FFMPEG_PATH || 'ffmpeg'], ['ffprobe', env.FFPROBE_PATH || 'ffprobe']]) {
+    const probe = probeImpl(String(bin).trim() || name, ['-version']);
+    lines.push(`- ${name}: ${probe.ok ? 'ada' : `TIDAK JALAN (${probe.code}) → konversi MP3/MP4 gagal`}`);
+  }
+
+  const impersonate = probeImpl(ytDlp, ['--impersonate', 'list']);
+  const targets = impersonate.ok
+    ? String(impersonate.out).split(/\r?\n/).map(line => line.trim().split(/\s+/)[0]).filter(token => /^(chrome|safari|edge|firefox|opera|brave|vivaldi|tick|tor|i)[-_]/i.test(token))
+    : [];
+  if (!version.ok) {
+    lines.push('- impersonation: tidak bisa dicek (yt-dlp tidak jalan)');
+  } else if (targets.length) {
+    lines.push(`- impersonation: ADA (${targets.length} target, contoh ${targets.slice(0, 3).join(', ')}) → TikTok/Shorts punya peluang lolos 403`);
+    const active = String(env.YT_DLP_IMPERSONATE || '').trim();
+    lines.push(active && !/^(0|false|off|none)$/i.test(active)
+      ? `- YT_DLP_IMPERSONATE: terisi (bot mengirim --impersonate ${active.replace(/[^A-Za-z0-9._-]/g, '').slice(0, 40)})`
+      : '- YT_DLP_IMPERSONATE: KOSONG → isi `chrome-131` (atau target dari daftar di atas) lalu restart bot supaya TikTok ikut dipakai');
+  } else {
+    const hint = /invalid choice|unrecognized|no such option|not a valid/i.test(`${impersonate.err} ${impersonate.out}`)
+      ? 'yt-dlp terlalu lama untuk mendukung --impersonate'
+      : 'curl_cffi belum terpasang di environment yt-dlp';
+    lines.push(`- impersonation: TIDAK ADA (${hint}) → TikTok/Shorts akan HTTP 403. Solusi gratis: pipx inject yt-dlp curl_cffi (pipx) atau python3 -m pip install -U "yt-dlp[default]" curl_cffi (pip), lalu cek "yt-dlp --impersonate list" dan set YT_DLP_IMPERSONATE`);
+  }
+  for (const [name, value] of [['YT_DLP_PATH', env.YT_DLP_PATH], ['NAZE_API_KEY', env.NAZE_API_KEY], ['DKEY_API_KEY', env.DKEY_API_KEY]]) {
+    lines.push(`- ${name}: ${describeSecret(value)}`);
+  }
+  lines.push('- catatan: nama variabel saja yang ditampilkan, isinya tidak pernah. Lengkapi lewat linadigital.env lalu restart penuh.');
   return lines;
 }
 
@@ -151,6 +210,8 @@ export async function buildDiagnoseReport({
 
   lines.push('', ...buildConfigLines(env));
 
+  lines.push('', ...buildToolingLines({ env }));
+
   let rows = [];
   try { rows = await readPollerStatus({ env, fsImpl }); } catch { rows = []; }
   lines.push('', 'STATUS POLLER (dari file heartbeat)', ...formatPollerRows(rows));
@@ -189,6 +250,8 @@ export async function buildDiagnoseReport({
     '- Kalau ada "token ditolak Telegram (HTTP 401/404)": token di linadigital.env salah/kedaluwarsa, perbaiki lewat panel lalu restart penuh.',
     '- Kalau ada "getUpdates ditolak 409 Conflict": masih ada webhook atau poller ganda yang memakai token yang sama.',
     '- Kalau ada "DNS/connect/socket": server sedang tidak bisa keluar ke api.telegram.org ( cek `node scripts/diagnose-toko.js --online`).',
+    '- Kalau "impersonation: TIDAK ADA" dan sumbernya TikTok/Shorts: pasang curl_cffi di environment yt-dlp yang sama (pipx inject yt-dlp curl_cffi), cek `yt-dlp --impersonate list`, lalu isi YT_DLP_IMPERSONATE=chrome-131 dan restart.',
+    '- Kalau muncul "Layanan media online (NaZe) belum dikonfigurasi oleh owner": NAZE_API_KEY kosong, jadi jalur cadangan mati dan bot hanya andalkan yt-dlp lokal. Isi di linadigital.env lalu restart.',
     '- Kirim /menu, !menu, atau .menu ke bot toko lewat chat privat (bukan grup).');
   return lines.join('\n');
 }

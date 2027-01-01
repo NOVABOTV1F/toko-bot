@@ -129,3 +129,69 @@ Tes fungsi dari chat:
 - Wajib di implementasi: resize sisi terpanjang ≤1280 px, timeout ketat, file sementara dihapus,
   lewat `resource-queue.js`, cooldown per user, atribusi di caption, fallback teks jujur
   (tidak kirim link mentah saat unduhan gagal).
+
+---
+
+## 6. Batch 2027-01-01 — penyebab asli kegagalan TikTok + diagnosa impersonation
+
+### Yang dibetulkan (kode di branch `main`, BUKAN bukti server sudah berubah)
+1. **Pesan error yt-dlp tidak lagi mentah.** `bot/src/local-downloader.js` sekarang punya
+   `classifyDownloadFailure()` / `friendlyDownloadFailure()`._stderr_ yt-dlp disaring:
+   baris `ERROR:` / `WARNING:` / `DEBUG:`, URL, ID video panjang, dan token dibuang sebelum
+   sampai ke chat. Detail mentah tetap ditulis ke **log server** (`logger.warn`) supaya owner
+   bisa cek tanpa user melihat traceback.
+2. **Klasifikasi baru** yang muncul ke user, per penyebab:
+   - `IMPERSONATION` (ada teks "no impersonate target is available" / curl_cffi) →
+     "Sumber ini menolak bot (butuh komponen curl_cffi di server, belum dipasang)…"
+   - `BLOCKED_403` → HTTP 403, sarankan curl_cffi / tautan lain.
+   - `RATE_LIMIT` (429), `SOURCE_UNAVAILABLE` (privat/dihapus/login/Community Post),
+     `NETWORK` (DNS/socket), `UNSUPPORTED` (host belum didukung), `UNKNOWN` (jujur, tanpa traceback).
+3. **`--impersonate` bisa diaktifkan owner.** Kalau `linadigital.env` diisi
+   `YT_DLP_IMPERSONATE=chrome-131`, bot menambahkan flag itu ke panggilan yt-dlp
+   (probe metadata dan unduh). Nilai kosong/`off`/`false` = flag tidak dikirim, jadi
+   aman untuk yt-dlp lama atau server tanpa curl_cffi.
+4. **`scripts/diagnose-toko.js`** menambah seksi **KOMPONEN UNDUHAN**: versi yt-dlp,
+   ffmpeg/ffprobe, hasil `yt-dlp --impersonate list` (ADA/TIDAK ADA/tidak bisa dicek),
+   status `YT_DLP_IMPERSONATE`, serta nama variabel `NAZE_API_KEY` / `DKEY_API_KEY`
+   (hanya `terisi`/`KOSONG`, tidak pernah isinya).
+5. **`.mediacek` (`bot/src/media-readiness.js`)** ikut melaporkan status curl_cffi + perintah
+   pemasangannya, dan baris kunci layanan media online.
+6. **Pesan fallback diperjelas**: "Layanan media online (NaZe) belum dikonfigurasi oleh owner:
+   isi NAZE_API_KEY di linadigital.env lalu restart bot. Jalur yt-dlp lokal tetap dicoba."
+7. **Dokumentasi**: README section "Komponen tambahan untuk TikTok / Shorts (curl_cffi, gratis)",
+   tabel layanan media opsional (nama var, tanpa nilai), `docs/INSTALL-PTERODACTYL.md` §3b,
+   dan `linadigital.env.example` (`YT_DLP_IMPERSONATE=` kosong + komentar).
+
+### Langkah di server (dikerjakan owner, dari SSH/panel — bukan dari chat)
+```bash
+cd ~/toko-bot
+git status --short            # kalau ada perubahan lokal: commit/stash dulu, jangan reset --hard
+command -v yt-dlp; python3 -m pip show yt-dlp 2>/dev/null | head -3; pipx list 2>/dev/null | grep -i yt-dlp
+```
+Pasang **curl_cffi ke environment yang sama dengan yt-dlp**:
+```bash
+pipx inject yt-dlp curl_cffi
+# ATAU
+python3 -m pip install -U "yt-dlp[default]" curl_cffi
+```
+Verifikasi lalu aktifkan:
+```bash
+yt-dlp --impersonate list                     # harus muncul target seperti chrome-131
+yt-dlp -F "https://vt.tiktok.com/YSJxSS8dD9/" # tes manual: tidak boleh 403 lagi
+node scripts/diagnose-toko.js                 # baca bagian KOMPONEN UNDUHAN
+```
+Isi `YT_DLP_IMPERSONATE=chrome-131` di `linadigital.env` (edit di server, jangan kirim isinya
+ke chat), `chmod 600 linadigital.env`, `git pull --ff-only origin main`, `npm test`,
+lalu restart penuh **satu** instance (`npm start` / service panel).
+
+### Tes yang lulus
+`npm test` di branch ini: **163 tes (root) + 125 tes (bot workspace) = 288, 0 gagal.**
+Belum termasuk bukti unduhan TikTok nyata di server — itu baru terbukti setelah curl_cffi
+terpasang dan `yt-dlp -F` lolos.
+
+### Status fitur lain di batch ini
+- **Foto anime owner-only: terbukti jalan di server** (screenshot 10:48 — `/anime` mengirim
+  foto + kredit artist/pixiv + baris "Foto anime terkirim (0.2 MB, ≤1280 px)").
+- **Tier membership**: nilai default terkunci (Noob Rp500/5%, Human Rp1.000/8%, Pro Rp2.000/16%,
+  Sakti Rp5.000/28%, 30 hari). "Off the Kings" harganya Rp8.000, **persen diskon belum
+  dikonfirmasi** → tetap nonaktif supaya tidak ngarang.

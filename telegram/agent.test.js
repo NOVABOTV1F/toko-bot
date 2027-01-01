@@ -106,6 +106,23 @@ test('Telegram downloader reports both safe failure reasons if online and local 
   assert.doesNotMatch(result.answer, /private\.example|not-for-chat/);
 });
 
+test('Telegram: kegagalan TikTok karena impersonation ditampilkan rapi, tidak potong tengah kalimat', async () => {
+  const friendly = 'Sumber ini menolak bot (butuh komponen curl_cffi di server, belum dipasang). TikTok/Shorts sering balas 403. Coba tautan YouTube.';
+  const result = await handleTelegramUpdate(makeUpdate('/tt https://vt.tiktok.com/YSJxSS8dD9/'), {
+    env: { OWNER_CHAT_ID: '11' },
+    mediaServices: {
+      getSourceMetadata: async () => ({ title: '' }),
+      downloadNazeVideo: async () => { throw new Error('Layanan media online (NaZe) belum dikonfigurasi oleh owner: isi NAZE_API_KEY di linadigital.env lalu restart bot.'); },
+      downloadLocalVideo: async () => { throw new Error(friendly); },
+      downloadLocalMp3: async () => { throw new Error(friendly); },
+    },
+    sendMessage: async () => {}, sendMedia: async () => {},
+  });
+  assert.match(result.answer, /curl_cffi/);
+  assert.ok(result.answer.includes(friendly.slice(0, 120)), 'pesan tidak boleh terpotong di tengah: ' + result.answer);
+  assert.doesNotMatch(result.answer, /ERROR:|WARNING:|Traceback|NAZE_API_KEY=|token=/, 'stderr/rahasia tidak boleh tampil: ' + result.answer);
+});
+
 test('Telegram /play remains private-owner-only and does not invoke media services for other chats', async () => {
   let invoked = 0, sent = 0;
   const result = await handleTelegramUpdate(makeUpdate('/play https://youtube.com/watch?v=example', { chatId: 12, userId: 12 }), {

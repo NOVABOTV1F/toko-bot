@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { audioQualityForDuration, deleteDownloadedFile, downloadLocalMp3, downloadLocalVideo } from './local-downloader.js';
+import { audioQualityForDuration, classifyDownloadFailure, deleteDownloadedFile, downloadLocalMp3, downloadLocalVideo, friendlyDownloadFailure } from './local-downloader.js';
 
 test('local downloader reports installation instructions when yt-dlp is absent', async () => {
   await assert.rejects(downloadLocalMp3('https://youtu.be/abc', { env: { YT_DLP_PATH: '/no/such/aria-yt-dlp' } }), /install-tools\.sh --install/);
@@ -226,4 +226,73 @@ test('hapus file unduhan: hanya file di dalam folder unduhan, konfigurasi ditola
   const missing = await deleteDownloadedFile(path.join(root, 'sudah-hilang.mp3'), { rootDir: root });
   assert.deepEqual({ removed: missing.removed, freedBytes: missing.freedBytes }, { removed: false, freedBytes: 0 });
   await fs.rm(outside, { force: true });
+});
+
+test('regresi TikTok 403: stderr mentah tidak ditampilkan, user dapat pesan impersonation', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-403-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const raw = '[vm.tiktok] Extracting URL: https://vt.tiktok.com/YSJxSS8dD9/\n'
+    + '[TikTok] 7710481866704309524: Downloading webpage with challenge cookie\n'
+    + 'WARNING: [TikTok] The extractor is attempting impersonation, but no impersonate target is available. If you encounter errors, then see https://github.com/yt-dlp/yt-dlp#impersonation\n'
+    + 'ERROR: [TikTok] 7710481866704309524: Unable to download webpage: HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)';
+  const execImpl = async () => { throw Object.assign(new Error('Command failed'), { stderr: raw }); };
+  let sent = '';
+  await assert.rejects(downloadLocalVideo('https://vt.tiktok.com/YSJxSS8dD9/', {
+    execImpl, rootDir: root, env: { DOWNLOAD_ROOT: root },
+  }), error => {
+    sent = error.message;
+    assert.match(error.message, /curl_cffi|menolak permintaan otomatis|HTTP 403/i, 'pesan harus menjelaskan sebab yang bisa ditindaklanjuti');
+    assert.doesNotMatch(error.message, /ERROR:|WARNING:|Extracting URL|HTTPError|Downloading webpage/, 'stderr mentah tidak boleh nampang ke user');
+    assert.doesNotMatch(error.message, /vt\.tiktok\.com\/YSJxSS8dD9/, 'tautan asal jangan diulang mentah');
+    assert.doesNotMatch(error.message, /7710481866704309524/, 'id video mentah jangan dibuang ke chat');
+    return true;
+  });
+  assert.ok(sent.length > 20);
+  void execImpl;
+});
+
+test('klasifikasi kegagalan yt-dlp: 403/impersonation, rate limit, privat, DNS, tanpa kecocokan', () => {
+  assert.equal(classifyDownloadFailure({ stderr: 'WARNING: [TikTok] The extractor is attempting impersonation, but no impersonate target is available.\nERROR: HTTP Error 403: Forbidden' }).kind, 'IMPERSONATION');
+  assert.equal(classifyDownloadFailure({ stderr: 'ERROR: [TikTok] Unable to download webpage: HTTP Error 403: Forbidden' }).kind, 'BLOCKED_403', '403 tanpa kata impersonation -> tetap dijelaskan dengan saran curl_cffi');
+  assert.match(classifyDownloadFailure({ stderr: 'ERROR: [TikTok] Unable to download webpage: HTTP Error 403: Forbidden' }).user, /curl_cffi/i);
+  assert.equal(classifyDownloadFailure({ stderr: 'ERROR: Unable to download: HTTP Error 403: Forbidden' }).kind, 'BLOCKED_403');
+  assert.equal(classifyDownloadFailure({ stderr: 'ERROR: [http] Got HTTP Error 429 Too Many Requests' }).kind, 'RATE_LIMIT');
+  assert.equal(classifyDownloadFailure({ stderr: 'ERROR: [youtube] Video is unavailable. Sign in to confirm' }).kind, 'SOURCE_UNAVAILABLE');
+  assert.equal(classifyDownloadFailure({ stderr: 'ERROR: unable to connect: Temporary failure in name resolution' }).kind, 'NETWORK');
+  assert.equal(classifyDownloadFailure({ stderr: 'ERROR: [support] Unable to extract: no extractor found' }).kind, 'UNSUPPORTED');
+  const unknown = classifyDownloadFailure({ stderr: 'ERROR: sesuatu yang aneh' });
+  assert.equal(unknown.kind, 'UNKNOWN');
+  assert.equal(unknown.user, null, 'belum dikenali = tidak ada pesan bawaan');
+  assert.match(friendlyDownloadFailure(unknown), /Unduhan lokal gagal/i, 'fallback jujur, bukan traceback');
+  assert.match(friendlyDownloadFailure({ stderr: 'no impersonate target is available' }), /curl_cffi/i);
+  assert.doesNotMatch(friendlyDownloadFailure({ stderr: 'ERROR: x\nWARNING: y\nTraceback (most recent call last)' }), /Traceback/);
+});
+
+test('YT_DLP_IMPERSONATE ditambahkan ke argumen yt-dlp saat owner memasang curl_cffi', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-imp-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const execImpl = async (_bin, args) => {
+    calls.push(args);
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'clip.mp4');
+    await fs.writeFile(output, Buffer.from('sample-bytes'));
+    return { stdout: `${output}\n` };
+  };
+  await downloadLocalVideo('https://vt.tiktok.com/YSJxSS8dD9/', { execImpl, rootDir: root, env: { YT_DLP_IMPERSONATE: 'chrome-131' } });
+  assert.ok(calls.length >= 1);
+  for (const args of calls) {
+    const idx = args.indexOf('--impersonate');
+    assert.notEqual(idx, -1, 'flag --impersonate harus ikut terkirim');
+    assert.equal(args[idx + 1], 'chrome-131');
+  }
+  // nilai mati = jangan kirim flag (yt-dlp versi lama akan error)
+  const calls2 = [];
+  const exec2 = async (_bin, args) => {
+    calls2.push(args);
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'clip.mp4');
+    await fs.writeFile(output, Buffer.from('sample-bytes'));
+    return { stdout: `${output}\n` };
+  };
+  await downloadLocalVideo('https://vt.tiktok.com/YSJxSS8dD9/', { execImpl: exec2, rootDir: root, env: { YT_DLP_IMPERSONATE: 'off' } });
+  assert.ok(calls2.every(args => !args.includes('--impersonate')), 'nilai off/0/false tidak menambah flag');
 });

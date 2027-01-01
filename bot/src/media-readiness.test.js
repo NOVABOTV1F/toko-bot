@@ -82,3 +82,59 @@ test('ruang disk tidak terbaca tidak membuat laporan error', async () => {
   assert.match(text, /Disk kosong: (tidak terbaca|[\d.]+ MB)/);
   assert.equal(typeof report.ok, 'boolean');
 });
+
+const argProbe = table => (command, args = []) => {
+  const key = `${command} ${(args || []).join(' ')}`.trim();
+  const hit = table[key] ?? table[String(command)];
+  if (!hit) return { ok: false, code: 'not-found', detail: 'sh: 1: not found' };
+  return { ok: true, detail: hit.detail ?? '', out: hit.out ?? '' };
+};
+
+test('curl_cffi belum dipasang: laporan menyebut HTTP 403 + perintah pipx/pip', async () => {
+  const report = await mediaReadiness({
+    env: {},
+    probeImpl: argProbe({
+      'yt-dlp --version': { detail: '2026.12.12' },
+      'yt-dlp --impersonate list': { out: '' },
+      'ffmpeg -version': { detail: 'ffmpeg version 6.1' },
+      'ffprobe -version': { detail: 'ffprobe version 6.1' },
+    }),
+    registeredCount: 1,
+  });
+  const text = formatMediaReadiness(report);
+  assert.match(text, /curl_cffi: TIDAK ADA/);
+  assert.match(text, /HTTP 403/);
+  assert.match(text, /pipx inject yt-dlp curl_cffi/);
+  assert.deepEqual(report.impersonateTargets, []);
+});
+
+test('curl_cffi tersedia tapi YT_DLP_IMPERSONATE kosong -> diminta mengisi lalu restart', async () => {
+  const report = await mediaReadiness({
+    env: {},
+    probeImpl: argProbe({
+      'yt-dlp --version': { detail: '2026.12.12' },
+      'yt-dlp --impersonate list': { out: 'chrome-131   Chrome 131\nchrome-124   Chrome 124\n' },
+      'ffmpeg -version': { detail: 'ffmpeg version 6.1' },
+      'ffprobe -version': { detail: 'ffprobe version 6.1' },
+    }),
+    registeredCount: 1,
+  });
+  assert.deepEqual(report.impersonateTargets, ['chrome-131', 'chrome-124']);
+  assert.match(formatMediaReadiness(report), /YT_DLP_IMPERSONATE kosong/);
+});
+
+test('YT_DLP_IMPERSONATE terisi -> bot mengaku memakainya (tanpa nilai rahasia lain)', async () => {
+  const report = await mediaReadiness({
+    env: { YT_DLP_IMPERSONATE: 'chrome-131', NAZE_API_KEY: 'jangan-dicetak' },
+    probeImpl: argProbe({
+      'yt-dlp --version': { detail: '2026.12.12' },
+      'yt-dlp --impersonate list': { out: 'chrome-131   Chrome 131\n' },
+      'ffmpeg -version': { detail: 'ffmpeg version 6.1' },
+      'ffprobe -version': { detail: 'ffprobe version 6.1' },
+    }),
+    registeredCount: 1,
+  });
+  const text = formatMediaReadiness(report);
+  assert.match(text, /bot pakai --impersonate chrome-131/);
+  assert.doesNotMatch(text, /jangan-dicetak/);
+});

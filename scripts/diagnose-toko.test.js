@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildConfigLines, describeSecret, formatPollerRows, formatOnlineRow, probeTelegram, buildDiagnoseReport } from './diagnose-toko.js';
+import { buildConfigLines, buildToolingLines, describeSecret, formatPollerRows, formatOnlineRow, probeTelegram, buildDiagnoseReport } from './diagnose-toko.js';
 
 const FAKE_STORE_TOKEN = '111111111:AAFAKEFAKEFAKEFAKEfake00000000000aa';
 const FAKE_OWNER_TOKEN = '222222222:BBFAKEFAKEFAKEFAKEfake11111111111bb';
@@ -104,4 +104,66 @@ test('laporan penuh berjalan dengan fs/fetch tiruan dan tetap bebas rahasia', as
   assert.match(report, /LANGKAH BERIKUTNYA/);
   assert.doesNotMatch(report, /AAFAKE|BBFAKE/, 'laporan tidak boleh memuat token, bahkan yang tiruan');
   assert.ok(statfsCalls.length >= 1, 'disk dibaca lewat statfs');
+});
+
+const fakeProbe = table => (command, args) => {
+  const key = `${command} ${(args || []).join(' ')}`.trim();
+  const hit = table[key];
+  if (hit === undefined) return { ok: false, code: 'ENOENT', out: '', err: `tidak ada perintah ${command}` };
+  return { ok: true, code: 'ok', out: hit.out || '', err: hit.err || '' };
+};
+const readyTools = {
+  'yt-dlp --version': { out: '2026.12.12\n' },
+  'ffmpeg -version': { out: 'ffmpeg version 6.1\n' },
+  'ffprobe -version': { out: 'ffprobe version 6.1\n' },
+};
+
+test('diagnose: impersonation tersedia -> status ADA + minta owner mengisi YT_DLP_IMPERSONATE', () => {
+  const lines = buildToolingLines({
+    env: {},
+    probeImpl: fakeProbe({ ...readyTools, 'yt-dlp --impersonate list': { out: 'chrome-131  Chrome 131\nchrome-124  Chrome 124\nsafari-17_0  Safari 17\n' } }),
+  }).join('\n');
+  assert.match(lines, /yt-dlp: 2026\.12\.12/);
+  assert.match(lines, /impersonation: ADA \(3 target/);
+  assert.match(lines, /YT_DLP_IMPERSONATE: KOSONG/);
+  assert.doesNotMatch(lines, /TIDAK ADA/);
+});
+
+test('diagnose: curl_cffi belum ada -> TIDAK ADA + perintah pipx/pip yang konkret', () => {
+  const lines = buildToolingLines({
+    env: {},
+    probeImpl: fakeProbe({ ...readyTools, 'yt-dlp --impersonate list': { out: '' } }),
+  }).join('\n');
+  assert.match(lines, /impersonation: TIDAK ADA/);
+  assert.match(lines, /pipx inject yt-dlp curl_cffi/);
+  assert.match(lines, /python3 -m pip install -U "yt-dlp\[default\]" curl_cffi/);
+  assert.match(lines, /HTTP 403/);
+});
+
+test('diagnose: yt-dlp tidak jalan -> jujur TIDAK JALAN, tidak klaim impersonation', () => {
+  const lines = buildToolingLines({ env: {}, probeImpl: () => ({ ok: false, code: 'ENOENT', out: '', err: 'spawnSync yt-dlp ENOENT' }) }).join('\n');
+  assert.match(lines, /yt-dlp: TIDAK JALAN/);
+  assert.match(lines, /impersonation: tidak bisa dicek/);
+  assert.match(lines, /ffmpeg: TIDAK JALAN/);
+});
+
+test('diagnose: nama env layanan media ditampilkan tanpa isinya', () => {
+  const secret = 'sk-super-rahasia-jangan-dicetak-123456';
+  const lines = buildToolingLines({
+    env: { NAZE_API_KEY: secret, DKEY_API_KEY: '', YT_DLP_IMPERSONATE: 'chrome-131' },
+    probeImpl: fakeProbe({ ...readyTools, 'yt-dlp --impersonate list': { out: 'chrome-131  Chrome 131\n' } }),
+  }).join('\n');
+  assert.doesNotMatch(lines, new RegExp(secret), 'isi API key tidak boleh muncul');
+  assert.match(lines, /NAZE_API_KEY: terisi/);
+  assert.match(lines, /DKEY_API_KEY: KOSONG/);
+  assert.match(lines, /--impersonate chrome-131/);
+});
+
+test('diagnose: laporan penuh menyertakan bagian komponen unduhan', async () => {
+  const report = await buildDiagnoseReport({
+    env: {},
+    fsImpl: { stat: async () => { throw new Error('x'); }, statfs: async () => ({ bsize: 4096, bavail: 100 }) },
+  });
+  assert.match(report, /KOMPONEN UNDUHAN/);
+  assert.match(report, /impersonation/i);
 });

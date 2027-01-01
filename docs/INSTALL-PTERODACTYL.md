@@ -49,6 +49,22 @@ Sesudah instalasi, jalankan `bash install-tools.sh --check`: harus terlihat duku
 
 Skrip ini hanya memasang alat umum, bukan kredensial, tidak mengaktifkan fitur downloader, dan tidak melewati batas media. Server 1 GB RAM / 3 GB disk sebaiknya tetap di mode uji ringan dan jangan mengunduh video panjang/banyak sekaligus.
 
+
+### 3b. Impersonation untuk TikTok/Shorts (opsional, gratis)
+
+TikTok membalas **HTTP 403** kalau yt-dlp tidak punya paket `curl_cffi` di lingkungan
+Python yang sama. Setelah `bash install-tools.sh --install`:
+
+```bash
+command -v yt-dlp; python3 -m pip show yt-dlp 2>/dev/null | head -3; pipx list 2>/dev/null | grep -i yt-dlp
+pipx inject yt-dlp curl_cffi                     # bila yt-dlp dari pipx
+python3 -m pip install -U "yt-dlp[default]" curl_cffi   # bila dari pip
+yt-dlp --impersonate list                        # harus menampilkan target chrome-*
+```
+
+Lalu isi `YT_DLP_IMPERSONATE=chrome-131` di `linadigital.env` dan restart.
+`node scripts/diagnose-toko.js` (bagian **KOMPONEN UNDUHAN**) melaporkan statusnya.
+
 ## 4. Isi konfigurasi paling akhir
 
 File config runtime ada di root: `linadigital.env`; installer membuatnya dari `linadigital.env.example` bila belum ada, dengan izin file privat dan tanpa menimpa config yang sudah ada. File runtime diabaikan Git dan tidak disertakan di ZIP. Buka via **Files → linadigital.env** setelah setup. Jangan kirim token, password, API key, nomor rekening, atau kode pairing lewat chat. Nilai panel Environment/Startup mengalahkan nilai dari file.
