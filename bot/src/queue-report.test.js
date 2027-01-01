@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { formatQueueStatus, queueStatusReport } from './queue-report.js';
+import { channelLimits } from './resource-queue.js';
 
 const base = {
   limits: { maxActiveJobs: 1, maxQueuedJobs: 6, minFreeDiskBytes: 180 * 1024 * 1024, maxDownloadMb: 180, maxAudioMb: 80, maxVideoMb: 180, sendLimitMb: 50, maxAudioMinutes: 1440 },
@@ -16,6 +17,15 @@ test('antrean kosong dilaporkan apa adanya dengan batas aktif, bukan ditebak', a
   assert.match(text, /Tidak ada job lain yang menunggu/);
   assert.match(text, /MP3 maks 80 MB \(1440 menit\), MP4 maks 180 MB, batas kirim 50 MB/);
   assert.match(text, /1024\.0 MB · minimal aman 180\.0 MB/);
+});
+
+test('label batas menyebut channel: Telegram 50 MB, WhatsApp 180 MB', () => {
+  const tg = formatQueueStatus({ ...base, active: null, waiting: [], limits: channelLimits('telegram', {}) });
+  assert.match(tg, /Batas aktif \(Telegram\)/);
+  assert.match(tg, /MP4 maks 50 MB, batas kirim 50 MB/);
+  const wa = formatQueueStatus({ ...base, active: null, waiting: [], limits: channelLimits('whatsapp', {}) });
+  assert.match(wa, /Batas aktif \(WhatsApp\)/);
+  assert.match(wa, /MP4 maks 180 MB, batas kirim 180 MB/);
 });
 
 test('job aktif dan antrean ditampilkan dengan posisi, ukuran, dan prioritas owner tanpa data rahasia', () => {

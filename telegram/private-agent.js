@@ -326,12 +326,12 @@ export async function handlePrivateTelegramUpdate(update, options = {}) {
       } catch (error) { return reply(message.chat.id, `Saldo tidak diubah: ${error.message || 'gagal.'}`, message, sendMessage); }
     }
     if (name === 'antrean' || name === 'queue' || name === 'antrian') {
-      try { return reply(message.chat.id, `STATUS ANTREAN JOB BERAT\n\n${await queueStatusReport({ env })}`, message, sendMessage); }
+      try { return reply(message.chat.id, `STATUS ANTREAN JOB BERAT\n\n${await queueStatusReport({ env, channel: 'telegram' })}`, message, sendMessage); }
       catch (error) { return reply(message.chat.id, `Status antrean tidak terbaca: ${error.message || 'gagal.'}`, message, sendMessage); }
     }
     if (name === 'mediacek' || name === 'cekmedia') {
       try {
-        const report = await mediaReadiness({ env });
+        const report = await mediaReadiness({ env, channel: 'telegram' });
         return reply(message.chat.id, `${formatMediaReadiness(report)}\n\nCatatan: diagnostik ini hanya membaca ketersediaan tool/limit, tidak mengirim token atau isi environment.`, message, sendMessage);
       } catch (error) { return reply(message.chat.id, `Diagnostik media gagal: ${error.message || 'gagal.'}`, message, sendMessage); }
     }

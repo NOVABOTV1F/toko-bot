@@ -1,4 +1,4 @@
-import { getResourceLimits } from './resource-queue.js';
+import { channelLimits } from './resource-queue.js';
 
 // Alur bersama downloader: MP4 dulu, lalu MP3, lalu lirik.
 // Setiap langkah punya pesan kegagalan sendiri supaya user tidak mendapat klaim "berhasil" yang palsu.
@@ -60,14 +60,15 @@ const flagOn = value => /^(1|true|yes|on)$/i.test(String(value ?? '').trim());
 
 export async function runDownloadFlow(options) {
   const {
-    source, video = false, audio = true, lyrics = false,
-    services = {}, limits = getResourceLimits(), owner = false,
+    source, video = false, audio = true, lyrics = false, channel = 'telegram',
+    services = {}, limits = channelLimits(channel, options.env || process.env), owner = false,
     sendVideo, sendAudio, sendLyrics, notify: sendMessage, notifyOwner,
     titleHint = '', probeImpl, logger = console,
     // Pesan "sedang diproses" hanya kalau diminta; kegagalan & ringkasan tetap selalu dikirim.
     progress = flagOn((options.env || process.env).DOWNLOAD_PROGRESS_MSG),
   } = options;
-  const summary = { video: null, audio: null, lyrics: null, startedAt: Date.now() };
+  const summary = { video: null, audio: null, lyrics: null, channel: limits.channel || channel, startedAt: Date.now() };
+  const via = limits.channel === 'whatsapp' ? 'WhatsApp' : 'bot Telegram';
 
   if (!video && !audio && !lyrics) {
     await notify(sendMessage, 'Tidak ada file yang diminta. Gunakan .play (MP4+MP3+lirik), .mp3, atau .tt (video+audio).');
@@ -76,7 +77,7 @@ export async function runDownloadFlow(options) {
 
   if (video) {
     if (progress) await notify(sendMessage, '🎬 Langkah 1/3 · MP4: sedang diunduh. File video dikirim dulu, lalu MP3, lalu lirik.');
-    const attempt = await stepTry(async () => services.downloadNazeVideo ? services.downloadNazeVideo(source) : null, () => services.downloadLocalVideo(source, { env: process.env, probeImpl }));
+    const attempt = await stepTry(async () => services.downloadNazeVideo ? services.downloadNazeVideo(source) : null, () => services.downloadLocalVideo(source, { env: process.env, probeImpl, channel }));
     if (attempt.error) {
       summary.video = { ok: false, reason: clean(attempt.error), raw: attempt.error?.raw };
       await notify(sendMessage, `❌ MP4 GAGAL: ${summary.video.reason}\nMP3 tetap dicoba berikutnya.`);
@@ -91,10 +92,10 @@ export async function runDownloadFlow(options) {
           throw error;
         }
         if (!file.buffer?.length) {
-          // Jujur: file di atas 50 MB memang tidak bisa dikirim bot Telegram.
+          // Jujur: file di atas batas kirim channel memang tidak bisa dikirim.
           summary.video = { ok: false, blocked: 'send_limit', sizeBytes, outboxPath: file.outboxPath };
-          await notify(notifyOwner, `🔎 MP4 ${mb(sizeBytes)} MB tidak bisa dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile di server: ${String(file.outboxPath || '').split('/').pop()} · hapus lewat .riwayat / .hapus.`);
-          await notify(sendMessage, `📦 MP4 ${mb(sizeBytes)} MB selesai diunduh tetapi TIDAK BISA dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile tersimpan di server: ${String(file.outboxPath || '').split('/').pop()}\nAmbil manual dari server atau hapus lewat .riwayat agar ruang aman.\nLangkah 2/3 · MP3: sedang diunduh.`);
+          await notify(notifyOwner, `🔎 MP4 ${mb(sizeBytes)} MB tidak bisa dikirim (${via} ${limits.sendLimitMb} MB).\nFile di server: ${String(file.outboxPath || '').split('/').pop()} · hapus lewat .riwayat / .hapus.`);
+          await notify(sendMessage, `📦 MP4 ${mb(sizeBytes)} MB selesai diunduh tetapi TIDAK BISA dikirim (${via} ${limits.sendLimitMb} MB).\nFile tersimpan di server: ${String(file.outboxPath || '').split('/').pop()}\nAmbil manual dari server atau hapus lewat .riwayat agar ruang aman.\nLangkah 2/3 · MP3: sedang diunduh.`);
         } else {
           await sendVideo(file);
           summary.video = { ok: true, sizeBytes, outboxPath: file.archivedPath || null, archivedSizeBytes: file.archivedSizeBytes || null, qualityNote: file.qualityNote || null };
@@ -115,7 +116,7 @@ export async function runDownloadFlow(options) {
   }
 
   if (audio) {
-    const attempt = await stepTry(async () => services.downloadNazeMp3 ? services.downloadNazeMp3(source) : null, () => services.downloadLocalMp3(source, { env: process.env, probeImpl, onDurationBlocked: info => notify(notifyOwner, `🔎 MP3 dibatalkan (batas ${info.limitMinutes} menit)\nSumber: [tautan]\nDurasi: ${Math.ceil((info.durationSeconds || 0) / 60)} menit\nFile sementara dibersihkan otomatis.`) }));
+    const attempt = await stepTry(async () => services.downloadNazeMp3 ? services.downloadNazeMp3(source) : null, () => services.downloadLocalMp3(source, { env: process.env, probeImpl, channel, onDurationBlocked: info => notify(notifyOwner, `🔎 MP3 dibatalkan (batas ${info.limitMinutes} menit)\nSumber: [tautan]\nDurasi: ${Math.ceil((info.durationSeconds || 0) / 60)} menit\nFile sementara dibersihkan otomatis.`) }));
     const error = attempt.error;
     if (error?.code === 'MP3_DURATION_LIMIT') {
       summary.audio = { ok: false, reason: clean(error), blocked: 'duration' };
@@ -135,8 +136,8 @@ export async function runDownloadFlow(options) {
         }
         if (!file.buffer?.length) {
           summary.audio = { ok: false, blocked: 'send_limit', sizeBytes, outboxPath: file.outboxPath, durationSeconds: file.durationSeconds ?? null };
-          await notify(notifyOwner, `🔎 MP3 ${mb(sizeBytes)} MB tidak bisa dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile di server: ${String(file.outboxPath || '').split('/').pop()} · hapus lewat .riwayat / .hapus.`);
-          await notify(sendMessage, `📦 MP3 ${mb(sizeBytes)} MB selesai diunduh tetapi TIDAK BISA dikirim bot (batas Telegram ${limits.sendLimitMb} MB).\nFile tersimpan di server: ${String(file.outboxPath || '').split('/').pop()}\nHapus lewat .riwayat kalau tidak dibutuhkan.`);
+          await notify(notifyOwner, `🔎 MP3 ${mb(sizeBytes)} MB tidak bisa dikirim (${via} ${limits.sendLimitMb} MB).\nFile di server: ${String(file.outboxPath || '').split('/').pop()} · hapus lewat .riwayat / .hapus.`);
+          await notify(sendMessage, `📦 MP3 ${mb(sizeBytes)} MB selesai diunduh tetapi TIDAK BISA dikirim (${via} ${limits.sendLimitMb} MB).\nFile tersimpan di server: ${String(file.outboxPath || '').split('/').pop()}\nHapus lewat .riwayat kalau tidak dibutuhkan.`);
         } else {
           await sendAudio(file);
           summary.audio = { ok: true, sizeBytes, durationSeconds: file.durationSeconds ?? null, outboxPath: file.archivedPath || null, archivedSizeBytes: file.archivedSizeBytes || null, qualityNote: file.qualityNote || null };

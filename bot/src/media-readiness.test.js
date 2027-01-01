@@ -14,17 +14,23 @@ const prober = table => (command) => {
 const GOOD = { 'yt-dlp': '2025.10.14', ffmpeg: 'ffmpeg version 6.1', ffprobe: 'ffprobe version 6.1' };
 const goodProbe = prober(GOOD);
 
-test('semua alat ada: laporan menyatakan siap tanpa menyebut rahasia', async () => {
-  const report = await mediaReadiness({ env: {}, probeImpl: goodProbe, registeredCount: 3 });
+test('semua alat ada: laporan menyatakan siap tanpa menyebut rahasia (per-channel)', async () => {
+  const report = await mediaReadiness({ env: {}, probeImpl: goodProbe, registeredCount: 3, channel: 'whatsapp' });
   assert.equal(report.ok, true, JSON.stringify(report.missing));
   assert.deepEqual(report.missing, []);
   const text = formatMediaReadiness(report);
   assert.match(text, /KESIAPAN DOWNLOADER/);
   assert.match(text, /yt-dlp: 2025\.10\.14/);
   assert.match(text, /3 pengguna aktif/);
+  assert.match(text, /Batas \(WhatsApp\)/, 'laporan menyebut channel yang dipakai');
   assert.match(text, /MP3 maks 80 MB \(1440 menit\)/, 'default MP3: 80 MB, durasi bebas harus terlihat');
-  assert.match(text, /MP4 maks 180 MB/, 'default MP4 180 MB harus terlihat');
-  assert.match(text, /kirim 50 MB/, 'batas kirim Telegram 50 MB harus dibedakan dari target 200 MB');
+  assert.match(text, /MP4 maks 180 MB/, 'jalur WhatsApp tetap bertarget longgar 180 MB');
+  assert.match(text, /kirim 180 MB/, 'batas kirim WhatsApp dibedakan dari Telegram');
+
+  const tgText = formatMediaReadiness(await mediaReadiness({ env: {}, probeImpl: goodProbe }));
+  assert.match(tgText, /Batas \(Telegram\)/, 'default laporan memakai channel paling ketat (Telegram)');
+  assert.match(tgText, /MP4 maks 50 MB, kirim 50 MB/, 'video Telegram mengikuti batas standar Bot API');
+  assert.match(tgText, /MP3 maks 80 MB/, 'target unduhan MP3 tetap 80 MB walau kirim dibatasi 50 MB');
 });
 
 test('ffmpeg hilang ditandai jelas + saran pemasangan, bukan pura-pura bisa', async () => {
@@ -51,17 +57,18 @@ test('flag hanya menampilkan NAMA variabel dan status terisi/kosong', async () =
 });
 
 test('batas aktif ikut dilaporkan supaya kegagalan tidak misterius', async () => {
-  const report = await mediaReadiness({
-    env: { MP3_MAX_DURATION_MIN: '25', MP3_MAX_MB: '60', MP4_MAX_MB: '150', TELEGRAM_SEND_LIMIT_MB: '40', RESOURCE_MAX_QUEUED_JOBS: '3' },
-    probeImpl: goodProbe,
-  });
-  const text = formatMediaReadiness(report);
+  const env = { MP3_MAX_DURATION_MIN: '25', MP3_MAX_MB: '60', MP4_MAX_MB: '150', TELEGRAM_SEND_LIMIT_MB: '40', RESOURCE_MAX_QUEUED_JOBS: '3' };
+  const text = formatMediaReadiness(await mediaReadiness({ env, probeImpl: goodProbe, channel: 'whatsapp' }));
   assert.match(text, /antrean maks 3/);
   assert.match(text, /MP3 maks 60 MB \(25 menit\)/);
-  assert.match(text, /MP4 maks 150 MB/);
-  assert.match(text, /kirim 40 MB/);
+  assert.match(text, /MP4 maks 150 MB/, 'target MP4 custom hormat di jalur WhatsApp');
+  assert.match(text, /kirim 150 MB/);
   assert.match(text, /\(25 menit\)/, 'durasi maksimal MP3 custom harus terbaca');
-  assert.equal(report.limits.maxActiveJobs, 1, 'server 1 GB RAM: tetap satu worker');
+  const tgText = formatMediaReadiness(await mediaReadiness({ env, probeImpl: goodProbe }));
+  assert.match(tgText, /MP4 maks 40 MB, kirim 40 MB/, 'di Telegram target MP4 dipangkas ke batas kirim');
+  const waTight = formatMediaReadiness(await mediaReadiness({ env: { ...env, WA_SEND_LIMIT_MB: '100' }, probeImpl: goodProbe, channel: 'whatsapp' }));
+  assert.match(waTight, /MP4 maks 100 MB, kirim 100 MB/, 'owner bisa mengetatkan batas WhatsApp');
+  assert.equal((await mediaReadiness({ env, probeImpl: goodProbe })).limits.maxActiveJobs, 1, 'server 1 GB RAM: tetap satu worker');
 });
 
 test('SMOKE_TEST_MODE terbaca di laporan (batas kecil, bukan hasil nyata)', async () => {

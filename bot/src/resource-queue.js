@@ -60,6 +60,66 @@ export function getResourceLimits(env = process.env) {
   };
 }
 
+/* ── Batas per-channel pengiriman ────────────────────────────────────────
+   Telegram Bot API dan WhatsApp (Baileys) punya batas kirim yang berbeda,
+   jadi target unduhan tidak boleh disamakan. */
+const CHANNEL_NAMES = {
+  telegram: 'telegram', tg: 'telegram', 'telegram-bot': 'telegram',
+  whatsapp: 'whatsapp', wa: 'whatsapp', 'whatsapp-bot': 'whatsapp', baileys: 'whatsapp',
+};
+export function normalizeChannel(channel) {
+  return CHANNEL_NAMES[String(channel || '').trim().toLowerCase()] || 'telegram';
+}
+
+/**
+ * Batas efektif untuk channel pengiriman tertentu.
+ * - telegram: patokan "standar" = batas nyata Bot API 50 MB. Video tidak dipaksa
+ *   sampai 180 MB; kualitas diturunkan otomatis sampai di bawah batas aman kirim
+ *   (default 47 MB) supaya file selalu bisa terkirim. MP3 tetap boleh diunduh
+ *   sampai 80 MB, tapi bitrate disesuaikan agar muat dikirim; kalau tetap tidak
+ *   muat, file disimpan di server dan user diberi pesan jujur.
+ * - whatsapp: longgar (target MP4 180 MB, MP3 80 MB) karena Baileys tidak
+ *   terikat batas 50 MB Telegram. Batas nyata WhatsApp per akun/perangkat bisa
+ *   lebih kecil dan belum diverifikasi di server, makanya tetap ada batas
+ *   WA_SEND_LIMIT_MB yang bisa owner turunkan.
+ */
+export function channelLimits(channel = 'telegram', env = process.env) {
+  const base = getResourceLimits(env);
+  const number = (value, fallback, min, max) => {
+    const parsed = Number(value);
+    return Number.isInteger(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
+  };
+  const name = normalizeChannel(channel);
+  if (name === 'whatsapp') {
+    const sendLimitMb = number(env.WA_SEND_LIMIT_MB, base.smokeTest ? 8 : base.maxVideoMb, 1, 2048);
+    const sendSafeMb = number(env.WA_SEND_SAFE_MB, Math.min(sendLimitMb, base.maxVideoMb), 1, sendLimitMb);
+    return {
+      ...base,
+      channel: 'whatsapp',
+      sendLimitMb, sendLimitBytes: sendLimitMb * 1024 * 1024,
+      sendSafeMb, sendSafeBytes: sendSafeMb * 1024 * 1024,
+      maxVideoMb: Math.min(base.maxVideoMb, sendLimitMb),
+      maxVideoBytes: Math.min(base.maxVideoMb, sendLimitMb) * 1024 * 1024,
+      maxDownloadMb: Math.min(base.maxDownloadMb, sendLimitMb),
+      maxDownloadBytes: Math.min(base.maxDownloadMb, sendLimitMb) * 1024 * 1024,
+    };
+  }
+  const sendLimitMb = base.sendLimitMb;
+  const sendSafeMb = base.sendSafeMb;
+  // Video Telegram ikut batas standar Bot API: tidak ada gunanya mengunduh 180 MB
+  // yang pasti ditolak Telegram, dan hanya memakan disk 4 GB.
+  const maxVideoMb = Math.min(base.maxVideoMb, sendLimitMb);
+  return {
+    ...base,
+    channel: 'telegram',
+    sendLimitMb, sendLimitBytes: sendLimitMb * 1024 * 1024,
+    sendSafeMb, sendSafeBytes: sendSafeMb * 1024 * 1024,
+    maxVideoMb, maxVideoBytes: maxVideoMb * 1024 * 1024,
+    maxDownloadMb: Math.min(base.maxDownloadMb, sendLimitMb),
+    maxDownloadBytes: Math.min(base.maxDownloadMb, sendLimitMb) * 1024 * 1024,
+  };
+}
+
 export async function getFreeDiskBytes(root = process.cwd()) {
   if (typeof fs.statfs !== 'function') throw new Error('Node.js tidak mendukung pemeriksaan ruang disk; gunakan Node.js 22 atau lebih baru.');
   try {
@@ -192,7 +252,7 @@ async function notifyQueued(onQueued, details) {
 /** Status antrean untuk perintah owner (/antrean): siapa aktif, siapa menunggu, urutan, dan ukuran. */
 export async function getQueueStatus(options = {}) {
   const paths = queuePaths();
-  const limits = getResourceLimits(options.env || process.env);
+  const limits = channelLimits(options.channel || 'telegram', options.env || process.env);
   const activeFile = path.join(paths.lockDir, '0.lock');
   const active = await readJson(activeFile);
   const waiting = await queueRows(paths.waitingDir);

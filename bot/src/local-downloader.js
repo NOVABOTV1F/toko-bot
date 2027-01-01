@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { validSource } from './naze-api.js';
-import { getResourceLimits } from './resource-queue.js';
+import { channelLimits } from './resource-queue.js';
 
 const exec = promisify(execFile);
 const DEFAULT_ROOT = path.resolve('data/downloads');
@@ -23,7 +23,7 @@ function formatAttempts(audio) {
 }
 
 // Tangga kualitas video otomatis supaya file tetap bisa dikirim bot (batas Telegram 50 MB).
-export const VIDEO_QUALITY_LADDER = ['720', '480', '360'];
+export const VIDEO_QUALITY_LADDER = ['720', '480', '360', '240'];
 export function videoLadderSelectors(heights = VIDEO_QUALITY_LADDER) {
   return heights.map(h => `best[ext=mp4][height<=${h}]/best[height<=${h}],best[ext=mp4][height<=${h}]/best[height<=${h}]`);
 }
@@ -54,8 +54,11 @@ function friendlyFailure(errors, source, audio, limits) {
   if (/ffmpeg|ffprobe/i.test(detail) || (audio && /extract audio|postprocessing/i.test(detail))) {
     return 'yt-dlp perlu ffmpeg untuk mengubah hasil menjadi MP3/MP4. Pasang ffmpeg pada egg/host (bash install-tools.sh --install), lalu coba lagi.';
   }
-  if (/max-filesize|filesize exceeds/i.test(detail)) {
-    return `Hasil unduhan melebihi batas server ${audio ? limits.maxAudioMb : limits.maxVideoMb} MB. Coba sumber yang lebih pendek/rendah resolusi.`;
+  if (/max-filesize|filesize exceeds|melewati batas/i.test(detail)) {
+    const cap = audio ? limits.maxAudioMb : limits.maxVideoMb;
+    const via = limits.channel === 'whatsapp' ? 'WhatsApp' : 'Telegram';
+    const hint = !audio && limits.channel !== 'whatsapp' ? ' Untuk video yang lebih besar, pakai bot WhatsApp atau minta audio saja (.mp3).' : '';
+    return `Tidak ada stream yang muat di batas ${via} ${cap} MB. Coba sumber yang lebih pendek atau resolusi lebih rendah.${hint}`;
   }
   return `Unduhan lokal yt-dlp gagal${detail ? `: ${detail}` : ''}`;
 }
@@ -80,11 +83,12 @@ async function probeSource(source, { env = process.env, execImpl = exec, isYouTu
   };
 }
 
-export function explainSendLimit(sizeBytes, limits = getResourceLimits(), kind = 'file') {
+export function explainSendLimit(sizeBytes, limits = channelLimits('telegram'), kind = 'file') {
   const mb = (bytes) => (bytes / 1024 / 1024).toFixed(1);
   const capMb = kind === 'mp3' ? limits.maxAudioMb : kind === 'mp4' ? limits.maxVideoMb : limits.maxDownloadMb;
+  const via = limits.channel === 'whatsapp' ? 'WhatsApp' : 'bot Telegram';
   if (sizeBytes > limits.sendLimitMb * 1024 * 1024) {
-    return `File ${mb(sizeBytes)} MB melebihi batas kirim bot Telegram ${limits.sendLimitMb} MB. Hasil disimpan di folder unduhan server (lihat .riwayat); kirim ulang sumber yang lebih pendek atau minta versi audio saja.`;
+    return `File ${mb(sizeBytes)} MB melebihi batas kirim ${via} ${limits.sendLimitMb} MB. Hasil disimpan di folder unduhan server (lihat .riwayat); kirim ulang sumber yang lebih pendek atau minta versi audio saja.`;
   }
   if (sizeBytes > capMb * 1024 * 1024) {
     return `File ${mb(sizeBytes)} MB melewati target maksimum ${capMb} MB dan dibatalkan sebelum penuh di disk.`;
@@ -110,8 +114,8 @@ export async function deleteDownloadedFile(file, { rootDir = DEFAULT_ROOT } = {}
   return { removed: true, freedBytes: stat.size };
 }
 
-async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_ROOT, env = process.env, logger = console, onDurationBlocked } = {}) {
-  const limits = getResourceLimits(env);
+async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_ROOT, env = process.env, logger = console, onDurationBlocked, channel = 'telegram' } = {}) {
+  const limits = channelLimits(channel, env);
   const capBytes = audio ? limits.maxAudioBytes : limits.maxVideoBytes;
   const capMb = audio ? limits.maxAudioMb : limits.maxVideoMb;
   const source = validSource(url);
@@ -214,11 +218,15 @@ async function run(url, audio, { execImpl = exec, probeImpl, rootDir = DEFAULT_R
         qualityNote: qualityNote || null,
       };
       if (!fitsSend) {
-        // File di atas batas kirim Telegram tidak dimuat ke RAM; disimpan permanen di outbox.
+        // File di atas batas kirim channel tidak dimuat ke RAM; disimpan permanen di outbox.
         archived = archived || await archiveFile(resolved, sizeBytes, base.title);
         return { ...base, archivedSizeBytes: archived.sizeBytes, archivedPath: archived.path, buffer: null, outboxPath: archived.path, formatSelector: null };
       }
-      return { ...base, buffer: await fs.readFile(resolved), formatSelector: null };
+      // Jujur: WhatsApp jarang menolak, tapi sebagian akun/perangkat punya batas upload lebih kecil.
+      const waCaveat = fitsSend && limits.channel === 'whatsapp' && !audio && sizeBytes > 100 * 1024 * 1024
+        ? `${qualityNote ? qualityNote + ' ' : ''}File ${Math.round(sizeBytes / 1024 / 1024)} MB: sebagian akun WhatsApp menolak video sebesar ini; kalau kirim gagal, salinan tetap ada di server (lihat .riwayat).`
+        : qualityNote;
+      return { ...base, qualityNote: waCaveat || null, buffer: await fs.readFile(resolved), formatSelector: null };
     };
 
     const kbps = value => Number(String(value || '').replace(/[^0-9]/g, '')) || 0;
@@ -288,8 +296,8 @@ function enabledFlag(value, fallback) {
   return !['0', 'false', 'no', 'off'].includes(raw);
 }
 
-export const downloadLocalVideo = (url, options) => run(url, false, options);
-export const downloadLocalMp3 = (url, options) => run(url, true, options);
+export const downloadLocalVideo = (url, options = {}) => run(url, false, options);
+export const downloadLocalMp3 = (url, options = {}) => run(url, true, options);
 export const probeDownloadSource = (url, options = {}) => {
   const source = validSource(url);
   return probeSource(source, options);

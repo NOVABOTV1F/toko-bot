@@ -90,6 +90,64 @@ test('file MP4 yang melewati target 200 MB dilaporkan sebagai kegagalan, bukan k
   assert.equal(h.sent.length, 0);
 });
 
+test('Telegram: MP4 60 MB yang lolos unduh dilaporkan gagal (target standar 50 MB), tidak ada link mentah', async () => {
+  const MB = 1024 * 1024;
+  const h = harness({ video: () => ({ buffer: Buffer.alloc(1024), sizeBytes: 60 * MB }) });
+  const summary = await runDownloadFlow({ ...h.options, channel: 'telegram', video: true, audio: false, lyrics: false });
+  assert.equal(summary.video.ok, false);
+  assert.match(summary.video.reason, /melewati target 50 MB/);
+  assert.equal(h.sent.length, 0, 'file di atas batas 50 MB tidak pernah dikirim');
+  const text = h.messages.join('\n');
+  assert.match(text, /MP4 sudah diunduh tetapi GAGAL dikirim/);
+  assert.doesNotMatch(text, /https?:\/\//, 'pesan tidak membocorkan URL/tautan mentah');
+  assert.equal(summary.channel, 'telegram');
+});
+
+test('Telegram: MP3 60 MB ditahan dari kirim, user dapat pesan jujur + nama file di server', async () => {
+  const MB = 1024 * 1024;
+  const h = harness({ audio: () => ({ buffer: null, outboxPath: 'data/downloads/outbox/arsip.mp3', sizeBytes: 60 * MB }) });
+  const summary = await runDownloadFlow({ ...h.options, channel: 'telegram', video: false, audio: true, lyrics: false });
+  assert.equal(summary.audio.ok, false);
+  assert.equal(summary.audio.blocked, 'send_limit');
+  assert.equal(h.sent.length, 0, 'arsip tidak dikirim mentah sebagai link');
+  const text = h.messages.join('\n');
+  assert.match(text, /TIDAK BISA dikirim \(bot Telegram 50 MB\)/);
+  assert.match(text, /tersimpan di server: arsip\.mp3/);
+  assert.doesNotMatch(text, /https?:\/\//);
+  assert.match(h.ownerMessages.join('\n'), /MP3 60\.0 MB tidak bisa dikirim \(bot Telegram 50 MB\)/);
+});
+
+test('WhatsApp: file tanpa buffer ditahan dengan label batas WhatsApp, bukan Telegram', async () => {
+  const MB = 1024 * 1024;
+  const h = harness({ audio: () => ({ buffer: null, outboxPath: 'data/downloads/outbox/besar.mp3', sizeBytes: 70 * MB }) });
+  const summary = await runDownloadFlow({ ...h.options, channel: 'whatsapp', video: false, audio: true, lyrics: false });
+  assert.equal(summary.audio.blocked, 'send_limit');
+  const text = h.messages.join('\n');
+  assert.match(text, /TIDAK BISA dikirim \(WhatsApp 180 MB\)/);
+  assert.doesNotMatch(text, /Telegram/);
+});
+
+test('WhatsApp: MP4 60 MB tetap dikirim dan tidak disebut tidak bisa terkirim', async () => {
+  const MB = 1024 * 1024;
+  const h = harness({ video: () => ({ buffer: Buffer.alloc(1024), sizeBytes: 60 * MB, mime: 'video/mp4' }) });
+  const summary = await runDownloadFlow({ ...h.options, channel: 'whatsapp', video: true, audio: false, lyrics: false, progress: true });
+  assert.equal(summary.video.ok, true);
+  assert.equal(summary.channel, 'whatsapp');
+  assert.deepEqual(h.sent.map(x => x[0]), ['mp4']);
+  const text = h.messages.join('\n');
+  assert.doesNotMatch(text, /TIDAK BISA dikirim/);
+  assert.match(text, /✅ MP4 terkirim \(60\.0 MB\)/);
+});
+
+test('channel diteruskan ke downloader lokal supaya batas ukuran ikut per-channel', async () => {
+  const seen = [];
+  const h = harness();
+  h.services.downloadLocalVideo = async (_url, opts) => { seen.push(['video', opts.channel]); return { buffer: Buffer.alloc(1024), sizeBytes: 1024 }; };
+  h.services.downloadLocalMp3 = async (_url, opts) => { seen.push(['mp3', opts.channel]); return { buffer: Buffer.alloc(1024), sizeBytes: 1024 }; };
+  await runDownloadFlow({ ...h.options, channel: 'whatsapp', video: true, audio: true, lyrics: false });
+  assert.deepEqual(seen, [['video', 'whatsapp'], ['mp3', 'whatsapp']]);
+});
+
 test('token dan URL disanitasi dari pesan kegagalan', async () => {
   const h = harness({ audio: () => { throw new Error('gagal 123456789:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxxxx di https://api.telegram.org/botxyz/download'); } });
   await runDownloadFlow({ ...h.options, video: false, audio: true, lyrics: false });

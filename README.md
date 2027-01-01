@@ -42,6 +42,18 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 - API key belum otomatis disediakan. Agent pribadi baru berjalan setelah owner menyiapkan setidaknya satu dari tiga provider key melalui panel privat.
 - **Telegram owner-agent:** tersedia polling untuk Pterodactyl/Node persisten dan webhook Vercel opsional. Fitur owner: chat AI natural, waktu WIB, cek website publik, baca file raw GitHub publik, menu/status, provider/key status tersamar, pencarian web/YouTube, unduh media, cuaca BMKG, terjemahan, kamus, game, generate gambar, sticker/olah foto-video. Agent hanya membalas DM pemilik; fitur moderasi/grup tidak berjalan. Fitur media butuh ffmpeg/yt-dlp; unduhan Telegram diproses lokal/layanan eksternal dan batas file Telegram sekitar 20 MB untuk input, 50 MB untuk kirim. `.play` memakai LRCLIB untuk mencari LRC tersinkron dan hanya mengirim bila timestamp tersedia. AI/media tetap butuh layanan dan koneksi luar. State game/aturan grup tersimpan di proses/folder `data/` pada host persisten. Gmail/YouTube OAuth per pengguna, kendali Chrome, akses GitHub privat, moderasi desahan otomatis, serta pemulihan deskripsi grup belum tersedia. Belum ada token nyata yang dipasang atau uji koneksi live.
 
+## Batas unduhan per channel (penting)
+
+Batas kirim platform berbeda, jadi target unduhan ikut channel-nya:
+
+| Channel | MP4 | MP3 | Catatan |
+| --- | --- | --- | --- |
+| Telegram (bot owner/store, Bot API) | target standar **50 MB**, kualitas diturunkan otomatis sampai ±47 MB agar pasti terkirim | unduhan sampai **80 MB**, bitrate otomatis diturunkan agar muat kirim | kalau tetap tidak muat, hasil **tidak** dikirim sebagai tautan mentah: file disimpan di server (`data/downloads/outbox`, lihat `.riwayat`) dan user diberi pesan jujur |
+| WhatsApp (Baileys) | target longgar **180 MB** (`MP4_MAX_MB`, `WA_SEND_LIMIT_MB`) | **80 MB** | kualitas tidak diturunkan paksa. Batas nyata WhatsApp per akun/perangkat bisa lebih kecil dan belum diverifikasi di server, jadi sebagian file besar bisa ditolak saat kirim |
+
+Nilai bisa diatur owner lewat env: `TELEGRAM_SEND_LIMIT_MB`, `TELEGRAM_SEND_SAFE_MB`, `MP4_MAX_MB`, `MP3_MAX_MB`, `WA_SEND_LIMIT_MB`, `WA_SEND_SAFE_MB`, `VIDEO_AUTO_DOWNGRADE`, `MP3_AUTO_BITRATE`.
+Semua job berat tetap berjalan satu per satu (1 worker), antrean maksimum 6 (owner didahulukan), dan menunggu kalau ruang disk di bawah ambang aman.
+
 ## Mode uji ringan server trial
 
 `linadigital.env.example` menyalakan `SMOKE_TEST_MODE=1` secara default untuk trial saat ini (1 GB RAM, 100% CPU, 3 GB disk). Media dibatasi 8 MB dan 5 detik. Semua job downloader/media memakai satu slot FIFO bersama dan maksimal enam permintaan menunggu; job di antrean lanjut otomatis setelah giliran tiba. Job baru hanya mulai bila ruang disk kosong minimal 180 MB. Unduhan video dan audio diproses bergantian, bukan paralel. Antrean berlaku selama proses bot hidup; restart server membatalkan pekerjaan yang masih menunggu. Uji `.menu`, `.ping`, AI dengan key valid, chat/order lokal, dan `.sa` memakai video sangat kecil/pendek. Fitur AI eksternal butuh key/internet; pembayaran/QR, Telegram live, dan provisioning tetap belum bisa dianggap teruji tanpa akun/secret dan server nyata. Satu pekerjaan besar tetap bisa memakai lebih dari 180 MB; batas 180 MB adalah ruang kosong minimum sebelum mulai, bukan hard cap ukuran output. Jangan menguji unduhan panjang atau banyak bot pelanggan bersamaan di trial 1 GB RAM / 3 GB disk. Matikan smoke-test hanya setelah upgrade nyata dan pemantauan resource, bukan sekadar ubah env.

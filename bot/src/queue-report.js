@@ -30,7 +30,7 @@ export function formatQueueStatus(status) {
     lines.push('⏳ Tidak ada job lain yang menunggu.');
   }
 
-  lines.push(`🧾 Batas aktif: ${limits.maxActiveJobs || 1} worker, maks ${limits.maxQueuedJobs ?? '-'} job mengantre, `
+  lines.push(`🧾 Batas aktif${limits.channel ? ` (${limits.channel === 'whatsapp' ? 'WhatsApp' : 'Telegram'})` : ''}: ${limits.maxActiveJobs || 1} worker, maks ${limits.maxQueuedJobs ?? '-'} job mengantre, `
     + `MP3 maks ${limits.maxAudioMb ?? '-'} MB (${limits.maxAudioMinutes ?? '-'} menit), `
     + `MP4 maks ${limits.maxVideoMb ?? limits.maxDownloadMb ?? '-'} MB, `
     + `batas kirim ${limits.sendLimitMb ?? '-'} MB.`);

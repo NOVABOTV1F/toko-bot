@@ -2,7 +2,7 @@ import { isIP } from 'node:net';
 import path from 'node:path';
 import { askAI, selectedAIProvider } from '../bot/src/ai.js';
 import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramResearch, saveTelegramResearch, setTelegramGroup, setTelegramMemory } from './state.js';
-import { getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
+import { channelLimits, getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
 import { validSource } from '../bot/src/naze-api.js';
 import { downloadQueueOptions, runDownloadFlow } from '../bot/src/download-flow.js';
 import { deleteDownloadHistory, listDownloadHistory, recordDownloadHistory } from './store-state.js';
@@ -86,7 +86,7 @@ const menuList = names => [...names].map(name => `/${name}`).join(', ');
 function menuText() {
   return ['TOKO DIGITAL LINA BOT · menu', '', 'AI owner: /ai (v1 Gemini, v2 Groq, v3 OpenRouter)' , 'Owner: /o, /keys, /usekey-v1-1, /useprovider-v1, /useprovider-auto (v1 Gemini, v2 Groq, v3 OpenRouter)', 'Kemampuan & batas nyata: /capabilities', 'Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch', 'Media: /play (MP4 dulu, lalu MP3, lalu lirik jika tersedia), ' + menuList([...mediaCommands].filter(name => name !== 'play')),
   'Bersih-bersih: /riwayat (12 unduhan terakhir + file yang masih di server), /hapus <nomor>, /hapussemua ya, /beresi (sapu file sisa tanpa riwayat)',
-  'Batas unduh: MP3 bebas durasi maksimal 80 MB, MP4 maksimal 180 MB; Telegram hanya menerima 50 MB sehingga sisanya diarsipkan di server', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Agent ini hanya membalas chat pribadi OWNER_CHAT_ID.', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
+  'Batas unduh: MP3 bebas durasi maksimal 80 MB, MP4 ikut batas standar Telegram 50 MB (kualitas diturunkan otomatis agar pasti terkirim); di bot WhatsApp target MP4 longgar sampai 180 MB', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Agent ini hanya membalas chat pribadi OWNER_CHAT_ID.', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
 }
 async function telegramCall(token, method, payload, fetchImpl) {
   if (!token) throw new Error('TELEGRAM_OWNER_BOT_TOKEN belum disetel.');
@@ -230,7 +230,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   if (/^useprovider-(?:auto|v[1-3]|[1-3])$/.test(name)) { const provider=name.slice('useprovider-'.length); try { const {setDefaultAIProvider}=await import('../bot/src/private-keys.js'); const result=await setDefaultAIProvider(provider); return respond(`Provider default: ${result.label}.`); } catch(error) { return respond(error.message); } }
   if (/^(?:addkey-|newkey-)/.test(name)) return respond('Key tidak boleh dikirim melalui chat. Isi key langsung di linadigital.env atau Environment panel server; tidak pernah ditampilkan kembali.');
   if (name === 'menu' || name === 'help') return respond(menuText());
-  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi). Batas unduh: MP3 80 MB (durasi bebas), MP4 180 MB, kirim Telegram 50 MB; file lebih besar diarsipkan di server dan bisa kamu hapus sendiri. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
+  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi). Batas unduh jalur Telegram: MP3 80 MB (durasi bebas) dengan bitrate disesuaikan agar muat dikirim, MP4 mengikuti batas standar Bot API 50 MB (target aman 47 MB, kualitas diturunkan otomatis); kalau benar-benar tidak muat, hasil dibatalkan/diarsipkan di server dan bisa kamu hapus sendiri. Jalur WhatsApp lebih longgar: MP4 sampai 180 MB dan MP3 80 MB. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
   if (name === 'ping') return respond(`ONLINE · Node ${process.version} · uptime ${Math.floor(process.uptime()/60)} menit · RSS ${Math.round(process.memoryUsage().rss/1024/1024)} MB`);
   if (name === 'waktu' || name === 'time') return respond(new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(now()));
   if (name === 'ai' || name === 'ask') {
@@ -285,7 +285,8 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
     const wantVideo = name === 'play';
     const wantLyrics = name === 'play';
     const queueMeta = downloadQueueOptions({ label: name, owner: isOwnerRequest, notify: text => sendMessage(chatId, text, { replyTo }) });
-    const limits = getResourceLimits();
+    // Jalur Telegram: ikut batas standar Bot API (video <=50 MB, auto-optimize <=47 MB).
+    const limits = channelLimits('telegram');
     try {
       return await withResourceJob(async () => {
         await sendMessage(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Urutan kirim: MP4 → MP3 → lirik. Tanpa klaim palsu dan tanpa progress bohong.', { replyTo });
@@ -297,6 +298,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
           video: wantVideo,
           audio: true,
           lyrics: wantLyrics,
+          channel: 'telegram',
           services,
           limits,
           owner: isOwnerRequest,

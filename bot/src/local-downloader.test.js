@@ -37,7 +37,7 @@ test('YouTube Shorts-style video URL uses Node JS runtime, tries format fallback
   assert.equal(calls[1][calls[1].indexOf('-f') + 1], 'bv*[ext=mp4]+ba[ext=m4a]/b[ext=mp4]');
   assert.equal(calls[2][calls[2].indexOf('-f') + 1], 'bv*+ba/b');
   assert.equal(calls[3][calls[3].indexOf('-f') + 1], 'b');
-  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 180 * 1024 * 1024), 'batas file MP4 mengikuti target 180 MB');
+  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 50 * 1024 * 1024), 'jalur Telegram memakai batas standar 50 MB');
   assert.deepEqual(await fs.readdir(root), []);
 });
 
@@ -134,7 +134,7 @@ test('durasi MP3 yang tidak mungkin muat bahkan dengan bitrate rendah diberi bat
   assert.equal(audioQualityForDuration(null, 47 * 1024 * 1024), null);
 });
 
-test('MP4 60 MB tidak dikirim mentah: kualitas diturunkan sampai muat, versi besar diarsipkan', async t => {
+test('Telegram: MP4 49 MB tidak dikirim mentah, kualitas diturunkan sampai muat dan versi besar diarsipkan', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-ladder-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const calls = [];
@@ -142,7 +142,7 @@ test('MP4 60 MB tidak dikirim mentah: kualitas diturunkan sampai muat, versi bes
     calls.push(args);
     const selector = args[args.indexOf('-f') + 1];
     const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'clip.mp4');
-    const bytes = selector.includes('height<=') ? 1200 : 60 * 1024 * 1024;
+    const bytes = selector.includes('height<=') ? 1200 : 49 * 1024 * 1024;
     await fs.writeFile(output, Buffer.alloc(bytes, 1));
     return { stdout: `${output}\n` };
   };
@@ -150,27 +150,64 @@ test('MP4 60 MB tidak dikirim mentah: kualitas diturunkan sampai muat, versi bes
   assert.equal(result.buffer.length, 1200, 'yang dimuat ke memori hanyalah versi yang muat dikirim');
   assert.equal(result.exceedsSendLimit, false);
   assert.match(result.qualityNote, /Kualitas diturunkan ke 720p/);
-  assert.equal(result.archivedSizeBytes, 60 * 1024 * 1024, 'file besar tetap tercatat supaya user bisa menghapusnya');
+  assert.equal(result.archivedSizeBytes, 49 * 1024 * 1024, 'file besar tetap tercatat supaya user bisa menghapusnya');
   assert.ok(result.archivedPath && result.archivedPath.startsWith(path.join(root, 'outbox')), 'arsip berada di bawah folder unduhan');
   assert.ok(calls.some(args => String(args[args.indexOf('-f') + 1]).includes('height<=720')), 'tangga kualitas 720p dicoba');
-  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 180 * 1024 * 1024), 'batas file MP4 mengikuti target 180 MB');
+  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 50 * 1024 * 1024), 'jalur Telegram membatasi unduhan pada 50 MB');
 });
 
-test('MP4 yang tetap di atas batas kirim disimpan di server tanpa dimuat ke RAM', async t => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-keep-'));
+test('Telegram: MP4 yang tidak muat di batas standar 50 MB dilaporkan gagal, tidak pura-pura sukses', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-tg-oversize-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const sizes = [];
   const execImpl = async (_bin, args) => {
     const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'besar.mp4');
     await fs.writeFile(output, Buffer.alloc(60 * 1024 * 1024, 7));
+    sizes.push(Number(args[args.indexOf('--max-filesize') + 1]));
     return { stdout: `${output}\n` };
   };
-  const result = await downloadLocalVideo('https://youtu.be/huge', { execImpl, rootDir: root, env: { VIDEO_AUTO_DOWNGRADE: '0' } });
+  await assert.rejects(
+    downloadLocalVideo('https://youtu.be/huge', { execImpl, rootDir: root, env: { VIDEO_AUTO_DOWNGRADE: '0' } }),
+    /muat di batas Telegram 50 MB/,
+  );
+  assert.ok(sizes.every(size => size === 50 * 1024 * 1024), 'tidak ada percobaan unduhan video Telegram di atas 50 MB');
+  assert.deepEqual(await fs.readdir(root), [], 'tidak ada file sisa yang menumpuk di disk');
+});
+
+test('Telegram: MP3 60 MB tetap diarsipkan di server tanpa dimuat ke RAM', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-keep-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const execImpl = async (_bin, args) => {
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'besar.mp3');
+    await fs.writeFile(output, Buffer.alloc(60 * 1024 * 1024, 7));
+    return { stdout: `${output}\n` };
+  };
+  const result = await downloadLocalMp3('https://youtu.be/lama', { execImpl, rootDir: root, env: { MP3_AUTO_BITRATE: '0' } });
   assert.equal(result.buffer, null, 'file di atas batas kirim tidak pernah dibaca ke RAM');
   assert.equal(result.exceedsSendLimit, true);
   assert.equal(result.outboxPath, result.archivedPath);
   assert.match(result.sendLimitNotice, /melebihi batas kirim bot Telegram 50 MB/);
+  assert.ok(result.archivedPath.startsWith(path.join(root, 'outbox')), 'arsip berada di folder unduhan');
   const left = await fs.readdir(root);
   assert.deepEqual(left, ['outbox'], 'hanya arsip yang tersisa, direktori kerja dibersihkan');
+});
+
+test('WhatsApp: MP4 60 MB dikirim apa adanya (target longgar 180 MB, tanpa arsip)', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-wa-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const calls = [];
+  const execImpl = async (_bin, args) => {
+    calls.push(args);
+    const output = args[args.indexOf('-o') + 1].replace('%(id)s.%(ext)s', 'clip.mp4');
+    await fs.writeFile(output, Buffer.alloc(60 * 1024 * 1024, 9));
+    return { stdout: `${output}\n` };
+  };
+  const result = await downloadLocalVideo('https://youtu.be/big', { execImpl, rootDir: root, env: {}, channel: 'whatsapp' });
+  assert.ok(calls.every(args => Number(args[args.indexOf('--max-filesize') + 1]) === 180 * 1024 * 1024), 'jalur WhatsApp memakai target 180 MB');
+  assert.equal(result.buffer.length, 60 * 1024 * 1024, 'video besar tetap utuh untuk dikirim lewat WhatsApp');
+  assert.equal(result.exceedsSendLimit, false);
+  assert.equal(result.archivedPath, null, 'tidak ada arsip karena file bisa dikirim');
+  assert.ok(!calls.some(args => String(args[args.indexOf('-f') + 1]).includes('height<=')), 'kualitas tidak diturunkan paksa di jalur WhatsApp');
 });
 test('hapus file unduhan: hanya file di dalam folder unduhan, konfigurasi ditolak', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'aria-ytdlp-del-'));
