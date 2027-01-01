@@ -42,6 +42,36 @@ Butuh Node.js 22+ dan npm. Repo GitHub saja bukan hosting: untuk dipakai dari pe
 - API key belum otomatis disediakan. Agent pribadi baru berjalan setelah owner menyiapkan setidaknya satu dari tiga provider key melalui panel privat.
 - **Telegram owner-agent:** tersedia polling untuk Pterodactyl/Node persisten dan webhook Vercel opsional. Fitur owner: chat AI natural, waktu WIB, cek website publik, baca file raw GitHub publik, menu/status, provider/key status tersamar, pencarian web/YouTube, unduh media, cuaca BMKG, terjemahan, kamus, game, generate gambar, sticker/olah foto-video. Agent hanya membalas DM pemilik; fitur moderasi/grup tidak berjalan. Fitur media butuh ffmpeg/yt-dlp; unduhan Telegram diproses lokal/layanan eksternal dan batas file Telegram sekitar 20 MB untuk input, 50 MB untuk kirim. `.play` memakai LRCLIB untuk mencari LRC tersinkron dan hanya mengirim bila timestamp tersedia. AI/media tetap butuh layanan dan koneksi luar. State game/aturan grup tersimpan di proses/folder `data/` pada host persisten. Gmail/YouTube OAuth per pengguna, kendali Chrome, akses GitHub privat, moderasi desahan otomatis, serta pemulihan deskripsi grup belum tersedia. Belum ada token nyata yang dipasang atau uji koneksi live.
 
+## Perintah owner baru (batch voucher, tier, anime)
+
+Semuanya **owner-only** (harus `OWNER_CHAT_ID` yang cocok, dibaca saat proses start — jadi
+perlu restart penuh setelah mengisi variabel itu). Tidak ada perintah pelanggan yang berubah.
+
+| Perintah | Fungsi |
+| --- | --- |
+| `/addcode` | tanya-jawab bikin kode voucher: `Langkah 1/4` jenis (saldo/diskon/tier) → `Langkah 2/4` nilai → kunci kode → batas pakai → konfirmasi `ya`. |
+| `/addcode list` · `/addcode hapus <KODE>` | lihat/hapus kode. Kode disimpan di `data/telegram-store.json`, aktif tanpa restart. |
+| `/kode ...` | alias kompatibel: `/kode list`, `/kode tambah BONUS10K saldo 10000 5`, `/kode hapus BONUS10K`. Urutan `KODE` dan jenis boleh ditukar. |
+| `/give` (alias `/grant`) | `saldo` / `kode` / `tier` / `anime` / `info` ke user tertentu. Semua perlu konfirmasi `ya` (kecuali `info` yang baca-saja) dan tercatat di ledger + auditLog. |
+| `/anime [kategori]`, `/animes`, `/fotoanime` | kirim 1 foto anime dari nekos.best **ke owner saja**, wajib sertakan kredit artist + sumber. |
+| `/reqanime <nama judul>` | cari judul lewat Jikan, hasil dilaporkan apa adanya (kalau gagal unduh, dikatakan gagal). |
+| `/batal` | hentikan alur tanya-jawab yang sedang berjalan. |
+
+Aturan nominal (biar tidak ada lagi "angka valid ditolak"):
+
+- Owner (kode voucher, `give saldo`): angka bulat polos — `10000` diterima; `999` ditolak
+  (minimum Rp1.000); `10.000` / `10,000` ditolak dengan saran `10000`; `10rb` ditolak.
+  Batas: `ADDCODE_MIN_IDR` (default 1000) dan `ADDCODE_MAX_IDR` (default 1000000).
+- Pelanggan (deposit): longgar — `Rp10.000`, `10.000`, `10 000`, `10000` sama-sama Rp10.000.
+  Desimal ambigu (`10,50`) tetap ditolak supaya tidak salah catat.
+- Telegram slash command tidak menerima tanda `+` di nama perintah, jadi pakai `/addcode`
+  dan `/give`, bukan `/+saldo`.
+
+Tier/langganan (default, bisa diubah di `MEMBERSHIP_TIERS`): Noob Rp500/5%, Human Rp1.000/8%,
+Pro Rp2.000/16%, Sakti Rp5.000/28%, masa berlaku 30 hari, redeem berikutnya **menumpuk**
+(bukan menimpa), kedaluwarsa otomatis dengan masa tenggang 3 hari. Paket "Off the Kings"
+masih `aktif: false` karena besar diskonnya belum diputuskan owner.
+
 ## Batas unduhan per channel (penting)
 
 Batas kirim platform berbeda, jadi target unduhan ikut channel-nya:

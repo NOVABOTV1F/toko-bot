@@ -5,7 +5,12 @@ import { clearTelegramMemory, getTelegramGroup, getTelegramMemory, getTelegramRe
 import { channelLimits, getResourceLimits, withResourceJob } from '../bot/src/resource-queue.js';
 import { validSource } from '../bot/src/naze-api.js';
 import { downloadQueueOptions, runDownloadFlow } from '../bot/src/download-flow.js';
-import { deleteDownloadHistory, listDownloadHistory, recordDownloadHistory } from './store-state.js';
+import {
+  addRedeemCode, addStoreBalance, deleteRedeemCode, describeMembership, effectiveDiscountPercent,
+  getAnimeAccess, getMembership, getStoreBalance, getStoreUser, grantMembership, listRedeemCodes, MEMBERSHIP_TIERS, parsePlainAmount,
+  deleteDownloadHistory, listDownloadHistory, recordDownloadHistory, setAnimeAccess,
+} from './store-state.js';
+import { checkAnimeCooldown, fetchAnimeByName, fetchCategoryAnime, listAnimeCategories, markAnimeCooldown } from './anime-owner.js';
 import { deleteDownloadedFile } from '../bot/src/local-downloader.js';
 import { parseCommand } from './command-text.js';
 
@@ -86,6 +91,7 @@ const menuList = names => [...names].map(name => `/${name}`).join(', ');
 function menuText() {
   return ['TOKO DIGITAL LINA BOT · menu', '', 'AI owner: /ai (v1 Gemini, v2 Groq, v3 OpenRouter)' , 'Owner: /o, /keys, /usekey-v1-1, /useprovider-v1, /useprovider-auto (v1 Gemini, v2 Groq, v3 OpenRouter)', 'Kemampuan & batas nyata: /capabilities', 'Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch', 'Media: /play (MP4 dulu, lalu MP3, lalu lirik jika tersedia), ' + menuList([...mediaCommands].filter(name => name !== 'play')),
   'Bersih-bersih: /riwayat (12 unduhan terakhir + file yang masih di server), /hapus <nomor>, /hapussemua ya, /beresi (sapu file sisa tanpa riwayat)',
+  'Voucher & give: /addcode (alias /kode: list/tambah/hapus/tanya-jawab), /give saldo|kode|tier|anime|info <userId> ...', 'Anime (owner saja): /anime [kategori], /reqanime <nama>, /animes',
   'Batas unduh: MP3 bebas durasi maksimal 80 MB, MP4 ikut batas standar Telegram 50 MB (kualitas diturunkan otomatis agar pasti terkirim); di bot WhatsApp target MP4 longgar sampai 180 MB', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Agent ini hanya membalas chat pribadi OWNER_CHAT_ID.', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
 }
 async function telegramCall(token, method, payload, fetchImpl) {
@@ -193,6 +199,438 @@ async function downloadWithFallback(primary, fallback, kind) {
     }
   }
 }
+/* ══ Batch 2 · alur owner: /addcode, /give, foto anime ═══════════════════
+   State alur hanya di RAM (map), milik chat owner, kedaluwarsa 10 menit,
+   dan tidak pernah berisi token/secret. ═══════════════════════════════ */
+const ownerFlows = new Map();
+const OWNER_FLOW_TTL_MS = 10 * 60 * 1000;
+function flowGet(chatId) {
+  const row = ownerFlows.get(String(chatId));
+  if (!row) return null;
+  if (Date.now() - Number(row.createdAt || 0) > OWNER_FLOW_TTL_MS) { ownerFlows.delete(String(chatId)); return null; }
+  return row;
+}
+function flowSet(chatId, value) { ownerFlows.set(String(chatId), { ...value, createdAt: Date.now() }); return value; }
+function flowClear(chatId) { ownerFlows.delete(String(chatId)); }
+export function resetOwnerFlows() { ownerFlows.clear(); }
+const TIER_KEYS = Object.keys(MEMBERSHIP_TIERS).filter(key => MEMBERSHIP_TIERS[key].aktif === true);
+const tierListText = () => Object.entries(MEMBERSHIP_TIERS)
+  .map(([key, row]) => `  · ${key} — ${row.label}${row.aktif === true ? ` (${row.discountPercent}% diskon, ${row.days} hari, ${row.priceIDR ? `Rp${row.priceIDR}` : 'harga belum ditetapkan'})` : ` (NONAKTIF: ${row.alasan || 'menunggu keputusan owner'})`}`)
+  .join('\n');
+
+function addcodeHelp() {
+  return [
+    'ADDCODE · buat kode voucher (khusus owner)',
+    '',
+    'Cara cepat (satu baris):',
+    '  /addcode saldo BONUS10K 10000 5        → saldo Rp10.000, 5x pakai',
+    '  /addcode diskon HEMAT15 15 30          → diskon 15%, 30 hari',
+    '  /addcode tier PRO30 pro                → paket Pro 30 hari',
+    '  /addcode list                          → daftar kode + pemakaian',
+    '  /addcode hapus BONUS10K                → hapus kode dari database',
+    '  /addcode                               → isi pertanyaan bertahap',
+    '',
+    'Aturan: kode 4-40 karakter (A-Z 0-9 - _), nominal bulat polos (10000, bukan "5.000"), maksimal Rp1.000.000 per kode, semua tercatat audit.',
+    'Catatan: perintah Telegram tidak boleh memakai tanda "+" pada namanya, jadi pakai /addcode (bukan /+kode).',
+  ].join('\n');
+}
+
+function giveHelp() {
+  return [
+    'GIVE · owner memberikan manual ke user (hanya bot owner)',
+    '',
+    '  /give saldo 123456789 25000 [catatan]   → tambah saldo',
+    '  /give kode 123456789 10000 [KODE]       → buat kode 1x pakai khusus user itu',
+    '  /give tier 123456789 pro [hari]         → beri/panjang paket (hari ditumpuk)',
+    '  /give anime 123456789 waifu             → kirim foto + beri akses anime 30 hari',
+    '  /give info 123456789                    → cek saldo, paket, akses anime',
+    '',
+    `Paket yang aktif:\n${tierListText()}`,
+    '',
+    'Target wajib user yang pernah menghubungi bot. Setiap perintah menampilkan rincian dulu dan dijalankan setelah kamu balas "ya".',
+  ].join('\n');
+}
+
+function animeHelp() {
+  return [
+    'FOTO ANIME · hanya bot owner',
+    '',
+    '  /anime [kategori]   → acak dari nekos.best (kredit artist + sumber selalu ditempel)',
+    '  /reqanime <nama>    → cari karakter lewat Jikan/MyAnimeList',
+    '  /animes             → daftar kategori yang tersedia',
+    '',
+    'Batas: gambar maksimal ±6 MB, sisi terpanjang diturunkan ke 1280 px, cooldown per chat (default 20 detik).',
+    'Sumber: hanya nekos.best (kategori) dan Jikan/MyAnimeList (cari nama). Tidak scraping Pinterest/Google.',
+  ].join('\n');
+}
+
+function animeRequest({ chatId, env, fetchImpl, sendMedia, sendMessage, replyTo, name, arg }) {
+  const mode = name === 'reqanime' ? 'name' : 'category';
+  const value = String(arg || '').trim();
+  if (mode === 'name' && value.length < 2) return Promise.resolve('Format: /reqanime <nama karakter> (contoh: /reqanime Sayuri).');
+  if (mode === 'name' && value.length > 60) return Promise.resolve('Nama karakter terlalu panjang (maks 60 karakter).');
+  const cooldown = checkAnimeCooldown(chatId, { env });
+  if (!cooldown.allowed) return Promise.resolve(`Tunggu ${cooldown.waitSeconds} detik sebelum request anime lagi (pelindung server 1 GB RAM).`);
+  return withResourceJob(async () => {
+    const services = { env, fetchImpl: fetchImpl || globalThis.fetch, importSharp: () => import('sharp') };
+    const result = mode === 'name'
+      ? await fetchAnimeByName({ query: value, ...services })
+      : await fetchCategoryAnime({ category: value || 'waifu', ...services });
+    if (!result?.ok) throw Object.assign(new Error(result?.error || 'Sumber tidak mengirim hasil.'), { animeFailed: true });
+    if (!Buffer.isBuffer(result.buffer) || !result.buffer.length) throw new Error('Sumber mengirim hasil kosong.');
+    markAnimeCooldown(chatId);
+    if (!sendMedia) return `Foto ${result.category} siap (±${mbOf(result.bytes)} MB), tetapi pengiriman media tidak tersedia di jalur ini.\n${result.credit}`;
+    await sendFile(sendMedia, chatId, 'sendPhoto', result.buffer, `${String(result.category).replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'anime'}.jpg`, result.mime || 'image/jpeg', result.credit, replyTo);
+    return `✅ Foto anime terkirim (${mbOf(result.bytes)} MB${result.downscaled ? ', sudah diperkecil ke ≤1280 px' : ''}).\n${result.note ? `ℹ️ ${result.note}\n` : ''}👤 ${result.artist || result.name || 'kredit lihat caption'}`;
+  }, 'anime', { owner: true, env, ...mediaQueueOptionsFor(sendMessage, chatId, 'foto anime') });
+}
+
+function mediaQueueOptionsFor(sendMessage, chatId, label) {
+  return {
+    onQueued: ({ position, reason, minFreeDiskBytes }) => Promise.resolve(sendMessage?.(chatId,
+      `Permintaan ${label} masuk antrean #${position}${reason === 'disk' ? ` (menunggu ruang disk minimal ${Math.round((minFreeDiskBytes || 0) / MB)} MB)` : ''}. Bot lanjut otomatis.`)).catch(() => {}),
+  };
+}
+
+async function addcodeCommand({ chatId, arg, env, userId }) {
+  const parts = String(arg || '').trim().split(/\s+/).filter(Boolean);
+  const head = (parts[0] || '').toLowerCase();
+  if (!parts.length) {
+    const started = flowSet(chatId, { kind: 'addcode', step: 'ask-kind', data: {}, env });
+    return addcodeAskText(started);
+  }
+  if (head === 'list') {
+    const rows = await listRedeemCodes({ env, limit: 30 });
+    if (!rows.length) return 'ADDCODE LIST · belum ada kode voucher tersimpan.\nBuat dengan /addcode (tanya-jawab) atau /addcode saldo <KODE> <nominal> [kali pakai].';
+    return `ADDCODE · ${rows.length} kode\n` + rows.map(row => {
+      const detail = row.kind === 'saldo' ? `Rp${(row.amountIDR || 0).toLocaleString('id-ID')}`
+        : row.kind === 'tier' ? `paket ${row.tier}${row.days ? ` ${row.days} hari` : ''}`
+          : `diskon ${row.discountPercent || 0}%${row.days ? ` ${row.days} hari` : ''}`;
+      return `  · ${row.code} · ${row.kind} · ${detail} · dipakai ${row.used || 0}/${row.maxUses}${row.restrictUserId ? ` · khusus ${row.restrictUserId}` : ''}${row.source === 'env' ? ' · dari env' : ''}`;
+    }).join('\n');
+  }
+  if (head === 'hapus' || head === 'delete') {
+    if (!parts[1]) return 'Format: /addcode hapus <KODE>.';
+    const result = await deleteRedeemCode(parts[1], userId, { env });
+    return result.removed ? `🗑 Kode ${result.code} dihapus dari database (pemakaian lama tetap tercatat di audit).` : `Kode tidak dihapus: ${result.reason}`;
+  }
+  if (head === 'batal') { flowClear(chatId); return 'Alur /addcode dibatalkan.'; }
+  const kinds = { saldo: 'saldo', diskon: 'diskon', tier: 'tier' };
+  if (kinds[head]) {
+    const kind = kinds[head];
+    const code = parts[1];
+    const third = parts[2];
+    const fourth = parts[3];
+    const fifth = parts[4];
+    if (!code) return addcodeHelp();
+    try {
+      let row;
+      if (kind === 'saldo') row = await addRedeemCode({ code, kind, amount: third, maxUses: Number(fourth) || 1, actorId: userId, overwrite: true }, { env, now: new Date().toISOString() });
+      else if (kind === 'diskon') row = await addRedeemCode({ code, kind, percent: third, days: Number(fourth) || 30, maxUses: Number(fifth) || 1, actorId: userId, overwrite: true }, { env, now: new Date().toISOString() });
+      else row = await addRedeemCode({ code, kind, tier: third, days: Number(fourth) || undefined, maxUses: Number(fifth) || 1, actorId: userId, overwrite: true }, { env, now: new Date().toISOString() });
+      const human = row.kind === 'saldo' ? `Rp${(row.amountIDR || 0).toLocaleString('id-ID')}` : row.kind === 'tier' ? `paket ${row.tier} ${row.days} hari` : `diskon ${row.discountPercent}% ${row.days} hari`;
+      return `💾 Kode ${row.code} tersimpan di data/telegram-store.json (${human}, ${row.maxUses}x pakai).\nBerlaku tanpa restart bot. Daftar: /addcode list`;
+    } catch (error) {
+      return `Kode tidak disimpan: ${error?.message || 'gagal'}`;
+    }
+  }
+  return addcodeHelp();
+}
+
+const ADDCODE_ORDER = {
+  saldo: ['ask-kind', 'ask-amount', 'ask-code', 'ask-uses'],
+  diskon: ['ask-kind', 'ask-percent', 'ask-days', 'ask-code', 'ask-uses'],
+  tier: ['ask-kind', 'ask-tier', 'ask-days', 'ask-code', 'ask-uses'],
+};
+function addcodeStepLabel(flow) {
+  const order = ADDCODE_ORDER[flow.data?.kind] || ADDCODE_ORDER.saldo;
+  const index = order.indexOf(flow.step);
+  return index >= 0 ? `Langkah ${index + 1}/${order.length}` : 'Langkah terakhir';
+}
+const ADDCODE_STEPS = {
+  'ask-kind': flow => {
+    const map = { saldo: 'saldo', diskon: 'diskon', tier: 'tier', 1: 'saldo', 2: 'diskon', 3: 'tier' };
+    const kind = map[String(flow.text || '').trim().toLowerCase()];
+    if (!kind) return { ask: 'Pilih salah satu: saldo, diskon, atau tier. (batal untuk berhenti)' };
+    flow.data.kind = kind;
+    flow.step = kind === 'saldo' ? 'ask-amount' : kind === 'diskon' ? 'ask-percent' : 'ask-tier';
+    return { next: true };
+  },
+  'ask-amount': flow => {
+    // INI PENYEBAB ERROR "10000 ditolak": nilai dibaca lalu dibandingkan sebagai string,
+    // atau parser berbeda dipakai. Sekarang: pakai parser tunggal, bandingkan angka,
+    // dan pesan error selalu menyebut angka yang terbaca.
+    try {
+      flow.data.amount = String(parsePlainAmountCheck(flow.text, {
+        minIDR: addcodeMinIDR(flow.env || {}), maxIDR: addcodeMaxIDR(flow.env || {}), label: 'Nominal saldo',
+      }));
+    } catch (error) {
+      return { ask: `Nominal ditolak: ${error.message}\nBalas "batal" untuk berhenti, atau kirim angka lagi (contoh: 10000).` };
+    }
+    flow.step = 'ask-code';
+    return { next: true };
+  },
+  'ask-percent': flow => {
+    const percent = Number(String(flow.text).trim());
+    if (!Number.isInteger(percent) || percent < 1 || percent > 90) return { ask: 'Diskon harus angka bulat 1-90 (persen).' };
+    flow.data.percent = String(percent);
+    flow.step = 'ask-days';
+    return { next: true };
+  },
+  'ask-days': flow => {
+    const raw = String(flow.text).trim();
+    if (raw && !raw.toLowerCase().startsWith('batal') && !/^(ya|ok)$/i.test(raw)) {
+      const days = Number(raw);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) return { ask: 'Hari harus angka bulat 1-3650, atau balas "ya" untuk 30 hari.' };
+      flow.data.days = String(days);
+    } else flow.data.days = '30';
+    flow.step = 'ask-code';
+    return { next: true };
+  },
+  'ask-tier': flow => {
+    const tier = String(flow.text).trim().toLowerCase();
+    if (!MEMBERSHIP_TIERS[tier]) return { ask: `Paket tidak dikenal. Pilihan aktif: ${TIER_KEYS.join(', ')}.` };
+    if (MEMBERSHIP_TIERS[tier].aktif !== true) return { ask: `Paket ${MEMBERSHIP_TIERS[tier].label} belum diaktifkan (${MEMBERSHIP_TIERS[tier].alasan || 'menunggu keputusan owner'}). Pilih: ${TIER_KEYS.join(', ')}.` };
+    flow.data.tier = tier;
+    flow.data.days = String(flow.data.days || MEMBERSHIP_TIERS[tier].days || 30);
+    flow.step = 'ask-code';
+    return { next: true };
+  },
+  'ask-code': flow => {
+    const code = String(flow.text).trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{4,40}$/.test(code)) return { ask: 'Kode harus 4-40 karakter (A-Z, 0-9, -, _). Contoh: BONUS10K.' };
+    flow.data.code = code;
+    flow.step = 'ask-uses';
+    return { next: true };
+  },
+  'ask-uses': flow => {
+    const raw = String(flow.text).trim();
+    if (raw && !/^(ya|ok)$/i.test(raw)) {
+      const uses = Number(raw);
+      if (!Number.isInteger(uses) || uses < 1 || uses > 100000) return { ask: 'Batas pakai harus angka 1-100000, atau balas "ya" untuk 1x pakai.' };
+      flow.data.maxUses = String(uses);
+    } else flow.data.maxUses = '1';
+    flow.step = 'confirm';
+    return { next: true };
+  },
+  'confirm': async flow => {
+    const yes = /^(ya|y|ok|ya bro|setuju)$/i.test(String(flow.text).trim());
+    if (!yes) { flowClear(flow.chatId); return { reply: 'Kode tidak disimpan (bukan "ya"). Jalankan /addcode lagi untuk mulai ulang.' }; }
+    const data = flow.data;
+    try {
+      const row = await addRedeemCode({
+        code: data.code, kind: data.kind, amount: data.amount, percent: data.percent, tier: data.tier,
+        days: data.days ? Number(data.days) : undefined, maxUses: Number(data.maxUses) || 1, actorId: flow.userId, overwrite: true,
+      }, { env: flow.env, now: new Date().toISOString() });
+      flowClear(flow.chatId);
+      const human = row.kind === 'saldo' ? `Rp${(row.amountIDR || 0).toLocaleString('id-ID')}` : row.kind === 'tier' ? `paket ${row.tier} ${row.days} hari` : `diskon ${row.discountPercent}% ${row.days} hari`;
+      return { reply: `💾 Kode ${row.code} tersimpan (${human}, ${row.maxUses}x pakai) di data/telegram-store.json. Langsung aktif, tanpa restart.\nDaftar: /addcode list · hapus: /addcode hapus ${row.code}` };
+    } catch (error) {
+      flowClear(flow.chatId);
+      return { reply: `Kode tidak disimpan: ${error?.message || 'gagal'}` };
+    }
+  },
+};
+
+// Semua validasi nominal memakai satu fungsi (store-state.parsePlainAmount) supaya
+// tidak ada lagi kasus "angka bulat valid malah ditolak" karena dua parser berbeda.
+function parsePlainAmountCheck(value, { minIDR = 1, maxIDR = 1000000, label = 'Nominal' } = {}) {
+  return parsePlainAmount(value, { minIDR, maxIDR, label });
+}
+const addcodeMinIDR = env => Number(env.ADDCODE_MIN_IDR ?? 1000);
+const addcodeMaxIDR = env => Number(env.ADDCODE_MAX_IDR || 1000000);
+
+function addcodeAskText(flow) {
+  const d = flow.data || {};
+  const tag = addcodeStepLabel(flow);
+  const min = d.kind ? addcodeMinIDR(flow.env || {}) : 1000;
+  const max = d.kind ? addcodeMaxIDR(flow.env || {}) : 1000000;
+  if (flow.step === 'ask-kind') return `ADDCODE ${tag} · pilih jenis:\n  saldo → menambah saldo saat redeem\n  diskon → potongan harga berbatas waktu\n  tier → memberi paket langganan\n\nBalas satu kata (contoh: saldo). Balas "batal" untuk berhenti.`;
+  if (flow.step === 'ask-amount') return `ADDCODE ${tag} — Nominal saldo (Rp${min.toLocaleString('id-ID')}–Rp${max.toLocaleString('id-ID')}):\nTulis angka bulat saja, contoh: 10000 (jangan "10.000").`;
+  if (flow.step === 'ask-percent') return `ADDCODE ${tag} — Persen diskon (1–90):\nContoh: 15`;
+  if (flow.step === 'ask-tier') return `ADDCODE ${tag} — Pilih paket:\n${tierListText()}\n\nBalas nama paketnya (contoh: pro).`;
+  if (flow.step === 'ask-days') return `ADDCODE ${tag} — Masa berlaku berapa hari?\nBalas angka (1–3650) atau "ya" untuk 30 hari.`;
+  if (flow.step === 'ask-code') return `ADDCODE ${tag} — Kunci kode 4–40 karakter (A-Z, 0-9, -, _):\nContoh: ${d.kind === 'saldo' ? 'BONUS10K' : d.kind === 'diskon' ? 'HEMAT15' : 'PRO30'}`;
+  if (flow.step === 'ask-uses') return `ADDCODE ${tag} — Berapa kali bisa dipakai?\nBalas angka (1–100000) atau "ya" untuk 1x.`;
+  if (flow.step === 'confirm') {
+    const human = d.kind === 'saldo' ? `Rp${Number(d.amount || 0).toLocaleString('id-ID')}` : d.kind === 'tier' ? `paket ${d.tier} ${d.days} hari` : `diskon ${d.percent}% ${d.days} hari`;
+    return `ADDCODE — CEK LAGI\n  Kode : ${d.code}\n  Isi  : ${human}\n  Pakai: ${d.maxUses}x\n\nBalas "ya" untuk simpan, atau apa pun untuk batal.`;
+  }
+  return 'Alur /addcode tidak dikenali; ketik /addcode untuk mulai ulang.';
+}
+
+async function addcodeFlowStep({ chatId, userId, env, text }) {
+  const flow = flowGet(chatId);
+  if (!flow || flow.kind !== 'addcode') return null;
+  flow.text = String(text || '').trim();
+  flow.chatId = String(chatId); flow.userId = String(userId); flow.env = env;
+  if (/^batal$/i.test(flow.text)) { flowClear(chatId); return 'Alur /addcode dibatalkan.'; }
+  const handler = ADDCODE_STEPS[flow.step];
+  if (!handler) { flowClear(chatId); return 'Alur /addcode kedaluwarsa. Jalankan /addcode lagi.'; }
+  const outcome = await handler(flow);
+  if (outcome?.reply) return outcome.reply;
+  if (flow.step === 'confirm') { ownerFlows.set(String(chatId), flow); return addcodeAskText(flow); }
+  ownerFlows.set(String(chatId), flow);
+  if (outcome?.ask) return outcome.ask;
+  return addcodeAskText(flow);
+}
+
+const GIVE_KINDS = new Set(['saldo', 'tier', 'kode', 'anime', 'info']);
+function givePreview({ kind, target, rest, env }) {
+  const parts = String(rest || '').trim().split(/\s+/).filter(Boolean);
+  if (!/^\d{3,20}$/.test(target || '')) return { error: 'ID Telegram harus angka, contoh: /give saldo 123456789 25000.' };
+  if (kind === 'saldo') {
+    const amount = parts[0];
+    try { parsePlainAmountCheck(amount); } catch (error) { return { error: `Nominal ditolak: ${error.message}` }; }
+    const value = Number(amount);
+    const max = Number(env.ADD_SALDO_MAX_IDR || 1000000);
+    if (value > max) return { error: `Nominal maksimal ${max.toLocaleString('id-ID')} per perintah.` };
+    return { label: `Tambah saldo Rp${value.toLocaleString('id-ID')} untuk user ${target}`, action: { kind, target, amount: value, note: parts.slice(1).join(' ').slice(0, 80) } };
+  }
+  if (kind === 'tier') {
+    const tier = (parts[0] || '').toLowerCase();
+    if (!MEMBERSHIP_TIERS[tier]) return { error: `Paket tidak dikenal. Pilihan aktif: ${TIER_KEYS.join(', ')}.` };
+    if (MEMBERSHIP_TIERS[tier].aktif !== true) return { error: `Paket ${MEMBERSHIP_TIERS[tier].label} belum diaktifkan (${MEMBERSHIP_TIERS[tier].alasan || 'menunggu keputusan owner'}).` };
+    const days = parts[1] ? Number(parts[1]) : MEMBERSHIP_TIERS[tier].days;
+    if (!Number.isInteger(days) || days < 1 || days > 3650) return { error: 'Masa berlaku harus angka 1-3650 hari.' };
+    return { label: `Beri paket ${MEMBERSHIP_TIERS[tier].label} ${days} hari ke user ${target} (hari ditumpuk ke sisa aktif)`, action: { kind, target, tier, days } };
+  }
+  if (kind === 'kode') {
+    const amount = parts[0];
+    try { parsePlainAmountCheck(amount); } catch (error) { return { error: `Nominal kode ditolak: ${error.message}` }; }
+    const value = Number(amount);
+    const max = Number(env.ADDCODE_MAX_IDR || 1000000);
+    if (value > max) return { error: `Nominal kode maksimal ${max.toLocaleString('id-ID')}.` };
+    const code = (parts[1] || `GV${target.slice(-4)}${Math.random().toString(36).slice(2, 6).toUpperCase()}`).toUpperCase();
+    if (!/^[A-Z0-9_-]{4,40}$/.test(code)) return { error: 'Kode harus 4-40 karakter (A-Z, 0-9, -, _).' };
+    return { label: `Buat kode ${code} = Rp${value.toLocaleString('id-ID')} 1x pakai, KHUSUS user ${target}`, action: { kind, target, amount: value, code } };
+  }
+  if (kind === 'anime') {
+    const category = (parts[0] || 'waifu').toLowerCase();
+    if (!/^[a-z][a-z0-9-]{1,23}$/.test(category)) return { error: 'Kategori anime tidak valid (huruf kecil, contoh: waifu, neko, hug).' };
+    return { label: `Kirim foto anime "${category}" ke user ${target} + beri akses 30 hari`, action: { kind, target, category } };
+  }
+  if (kind === 'info') return { label: `Cek data user ${target}`, action: { kind, target } };
+  return { error: `Jenis give tidak dikenal. Pilihan: ${[...GIVE_KINDS].join(', ')}.` };
+}
+
+async function kodeAlias({ chatId, userId, arg, env }) {
+  const parts = String(arg || '').trim().split(/\s+/).filter(Boolean);
+  const head = (parts[0] || '').toLowerCase();
+  if (!parts.length || head === 'help' || head === 'bantuan') {
+    return [
+      'KODE · alias /addcode (semua tersimpan di data/telegram-store.json)',
+      '',
+      '  /kode list                              → daftar kode + pemakaian',
+      '  /kode tambah BONUS10K saldo 10000 5     → kode saldo Rp10.000, 5x pakai',
+      '  /kode tambah HEMAT15 diskon 15 30 3     → diskon 15%, 30 hari, 3x pakai',
+      '  /kode tambah PRO30 tier pro 30          → paket Pro (30 hari)',
+      '  /kode hapus BONUS10K                    → hapus kode',
+      '  /kode                                   → isi pertanyaan bertahap (sama seperti /addcode)',
+      '',
+      'Urutan token longgar: KODE dan jenis boleh ditukar. Nominal saldo harus angka bulat Rp1.000-Rp1.000.000 tanpa titik.',
+    ].join('\n');
+  }
+  if (head === 'list') return addcodeCommand({ chatId, userId, arg: 'list', env });
+  if (head === 'hapus' || head === 'delete') return addcodeCommand({ chatId, userId, arg: `hapus ${parts.slice(1).join(' ')}`, env });
+  if (head === 'batal') return addcodeCommand({ chatId, userId, arg: 'batal', env });
+  if (head === 'tambah' || head === 'add') {
+    const rest = parts.slice(1);
+    const known = new Set(['saldo', 'diskon', 'tier', 'paket']);
+    // terima "<KODE> <jenis> ..." dan "<jenis> <KODE> ..."
+    let kindToken = rest.find(token => known.has(token.toLowerCase()));
+    let codeToken = rest.find(token => !known.has(token.toLowerCase()));
+    if (!kindToken) return `/kode tambah butuh jenis: saldo | diskon | tier. Contoh: /kode tambah BONUS10K saldo 10000 5`;
+    if (!codeToken) return '/kode tambah butuh kunci kode 4-40 karakter. Contoh: /kode tambah BONUS10K saldo 10000 5';
+    const kind = kindToken.toLowerCase() === 'paket' ? 'tier' : kindToken.toLowerCase();
+    const afterKind = rest.slice(rest.indexOf(kindToken) + 1).filter(token => token !== codeToken);
+    const beforeKind = rest.slice(0, rest.indexOf(kindToken)).filter(token => token !== codeToken);
+    const tail = [...beforeKind, ...afterKind];
+    const mapped = kind === 'tier'
+      ? `tier ${codeToken} ${tail[0] || ''} ${tail[1] || ''} ${tail[2] || ''}`
+      : `${kind} ${codeToken} ${tail[0] || ''} ${tail[1] || ''} ${tail[2] || ''}`;
+    return addcodeCommand({ chatId, userId, arg: mapped.trim(), env });
+  }
+  // "/kode BONUS10K saldo 10000" (tanpa kata "tambah")
+  if (parts.some(token => ['saldo', 'diskon', 'tier', 'paket'].includes(token.toLowerCase()))) {
+    const kindIndex = parts.findIndex(token => ['saldo', 'diskon', 'tier', 'paket'].includes(token.toLowerCase()));
+    const kind = parts[kindIndex].toLowerCase() === 'paket' ? 'tier' : parts[kindIndex].toLowerCase();
+    const code = parts.slice(0, kindIndex).join('') || parts[kindIndex + 1];
+    const tail = parts.slice(kindIndex + 1).filter(token => token !== code);
+    return addcodeCommand({ chatId, userId, arg: `${kind} ${code} ${tail.join(' ')}`.trim(), env });
+  }
+  return `Kode "${parts[0].slice(0, 24)}" tidak ditemukan. Pakai /kode list untuk melihat yang ada, /kode tambah <KODE> <saldo|diskon|tier> <nominal> [kali pakai], atau /kode untuk tanya-jawab.`;
+}
+
+async function runGiveAction(action, { chatId, userId, env, fetchImpl, sendMedia, replyTo }) {
+  const at = new Date().toISOString();
+  if (action.kind === 'info') {
+    const [user, balance, membership, anime] = await Promise.all([
+      getStoreUser(action.target, { env }), getStoreBalance(action.target, { env }),
+      getMembership(action.target, { env, now: at }), getAnimeAccess(action.target, { env, now: at }),
+    ]);
+    if (!user) return `User ${action.target} belum pernah menghubungi bot, jadi tidak ada datanya.`;
+    return [
+      `DATA USER ${action.target} · ${String(user.name || user.firstName || 'tanpa nama').slice(0, 40)}`,
+      `  Saldo: Rp${(Number(balance?.balanceIDR) || 0).toLocaleString('id-ID')} (dipakai order: Rp${(Number(balance?.heldIDR) || 0).toLocaleString('id-ID')})`,
+      `  Paket: ${membership ? `${membership.label} (${membership.tier}) ${membership.active ? `aktif s/d ${membership.expiresAt.slice(0, 10)}` : `kedaluwarsa ${membership.expiresAt.slice(0, 10)}, grace s/d ${String(membership.graceUntil || '').slice(0, 10)}`}` : 'tidak ada'}`,
+      `  Diskon efektif: ${effectiveDiscountPercent(user, at)}%`,
+      `  Akses anime: ${anime?.allowed ? `ya, s/d ${String(anime.expiresAt).slice(0, 10)}` : 'tidak'}`,
+      `  Poin loyalti: ${Number(user.loyaltyPoints) || 0}`,
+    ].join('\n');
+  }
+  if (action.kind === 'saldo') {
+    const result = await addStoreBalance(action.target, action.amount, userId, { env, now: at, reason: action.note || 'give-give owner' });
+    return `✅ Saldo user ${result.userId} +Rp${result.added.toLocaleString('id-ID')} → sekarang Rp${result.balance.toLocaleString('id-ID')}. Tercatat di ledger + audit (ref ${result.ref}).`;
+  }
+  if (action.kind === 'tier') {
+    const result = await grantMembership({ userId: action.target, tier: action.tier, days: action.days, actorId: userId, env, now: at, reason: 'give-give owner' });
+    return `✅ Paket ${MEMBERSHIP_TIERS[action.tier].label} untuk user ${result.userId} berlaku s/d ${result.expiresAt.slice(0, 10)}${result.previousExpiresAt ? ` (ditumpuk dari ${result.previousExpiresAt.slice(0, 10)})` : ''}. Diskon ${result.discountPercent}% aktif saat checkout. Audit: grant_membership.`;
+  }
+  if (action.kind === 'kode') {
+    const row = await addRedeemCode({ code: action.code, kind: 'saldo', amount: String(action.amount), maxUses: 1, forUserId: action.target, actorId: userId, note: `give khusus ${action.target}`, overwrite: true }, { env, now: at });
+    return `✅ Kode ${row.code} siap (Rp${row.amountIDR.toLocaleString('id-ID')}, 1x pakai, hanya untuk user ${action.target}).\nTeruskan kodenya ke user; redeemed di bot toko. Batas: /addcode list`;
+  }
+  if (action.kind === 'anime') {
+    const access = await setAnimeAccess({ userId: action.target, actorId: userId, days: Number(env.ANIME_GRANT_DAYS || 30), env, now: at, note: `give ${action.category}` });
+    const image = await fetchCategoryAnime({ category: action.category, env, fetchImpl: fetchImpl || globalThis.fetch, importSharp: () => import('sharp') });
+    if (!image?.ok) return `⚠️ Akses anime user ${action.target} sudah dicatat (s/d ${String(access.expiresAt).slice(0, 10)}), TETAPI foto gagal dikirim: ${image?.error || 'sumber tidak mengirim hasil'}.`;
+    if (!sendMedia) return `⚠️ Akses anime user ${action.target} tercatat, tetapi jalur pengiriman media tidak tersedia.`;
+    await sendFile(sendMedia, action.target, 'sendPhoto', image.buffer, `${action.category}.jpg`, image.mime || 'image/jpeg', `Dari owner · ${image.credit}`, replyTo);
+    return `✅ Foto "${action.category}" dikirim ke user ${action.target} + akses anime s/d ${String(access.expiresAt).slice(0, 10)}.`;
+  }
+  return 'Jenis give tidak dikenal.';
+}
+
+async function giveCommand({ chatId, userId, arg, env }) {
+  const parts = String(arg || '').trim().split(/\s+/);
+  const kind = (parts[0] || '').toLowerCase();
+  if (!kind || kind === 'help') return giveHelp();
+  if (!GIVE_KINDS.has(kind)) return `Jenis give tidak dikenal: ${kind.slice(0, 20)}. Pilihan: ${[...GIVE_KINDS].join(', ')}.\n(gunakan /give untuk contoh lengkap)`;
+  const target = String(parts[1] || '').trim();
+  const preview = givePreview({ kind, target, rest: parts.slice(2).join(' '), env });
+  if (preview.error) return `Give dibatalkan: ${preview.error}`;
+  if (kind === 'info') {
+    // Baca-saja: tidak mengubah apa pun, jadi tidak perlu konfirmasi "ya".
+    try { return await runGiveAction(preview.action, { chatId, userId, env }); }
+    catch (error) { return `Give gagal: ${String(error?.message || error).slice(0, 200)}`; }
+  }
+  flowSet(chatId, { kind: 'give', step: 'confirm', action: preview.action });
+  return `KONFIRMASI GIVE\n  ${preview.label}\n\nBalas "ya" untuk jalankan, atau apa pun untuk batal (kedaluwarsa 10 menit).\nSemua aksi give dicatat ke ledger + auditLog.`;
+}
+
+async function runPendingGive({ chatId, userId, env, text, fetchImpl, sendMedia, sendMessage, replyTo }) {
+  const flow = flowGet(chatId);
+  if (!flow || flow.kind !== 'give') return null;
+  flowClear(chatId);
+  if (!/^(ya|y|ok|setuju|gas)$/i.test(String(text || '').trim())) return 'Give dibatalkan, tidak ada yang berubah.';
+  try {
+    return await withResourceJob(() => runGiveAction(flow.action, { chatId, userId, env, fetchImpl, sendMedia, replyTo }), 'give', { owner: true, env, ...mediaQueueOptionsFor(sendMessage, chatId, 'give') });
+  } catch (error) {
+    return `Give gagal: ${String(error?.message || error).slice(0, 200)}`;
+  }
+}
+
 async function getExternalModules() {
   const [search, naze, local, images, contactSheet] = await Promise.all([
     import('../bot/src/public-search.js'), import('../bot/src/naze-api.js'), import('../bot/src/local-downloader.js'), import('../bot/src/free-image.js'), import('../bot/src/youtube-contact-sheet.js'),
@@ -230,7 +668,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   if (/^useprovider-(?:auto|v[1-3]|[1-3])$/.test(name)) { const provider=name.slice('useprovider-'.length); try { const {setDefaultAIProvider}=await import('../bot/src/private-keys.js'); const result=await setDefaultAIProvider(provider); return respond(`Provider default: ${result.label}.`); } catch(error) { return respond(error.message); } }
   if (/^(?:addkey-|newkey-)/.test(name)) return respond('Key tidak boleh dikirim melalui chat. Isi key langsung di linadigital.env atau Environment panel server; tidak pernah ditampilkan kembali.');
   if (name === 'menu' || name === 'help') return respond(menuText());
-  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi). Batas unduh jalur Telegram: MP3 80 MB (durasi bebas) dengan bitrate disesuaikan agar muat dikirim, MP4 mengikuti batas standar Bot API 50 MB (target aman 47 MB, kualitas diturunkan otomatis); kalau benar-benar tidak muat, hasil dibatalkan/diarsipkan di server dan bisa kamu hapus sendiri. Jalur WhatsApp lebih longgar: MP4 sampai 180 MB dan MP3 80 MB. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
+  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi). Voucher: /addcode (buat/list/hapus kode saldo-diskon-tier, tersimpan di data/telegram-store.json tanpa restart). Give: /give saldo|kode|tier|anime|info <userId> (owner-only, konfirmasi "ya", tercatat ledger+audit). Anime owner-only: /anime [kategori] (nekos.best, kredit artist), /reqanime <nama> (Jikan), /animes. Batas unduh jalur Telegram: MP3 80 MB (durasi bebas) dengan bitrate disesuaikan agar muat dikirim, MP4 mengikuti batas standar Bot API 50 MB (target aman 47 MB, kualitas diturunkan otomatis); kalau benar-benar tidak muat, hasil dibatalkan/diarsipkan di server dan bisa kamu hapus sendiri. Jalur WhatsApp lebih longgar: MP4 sampai 180 MB dan MP3 80 MB. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
   if (name === 'ping') return respond(`ONLINE · Node ${process.version} · uptime ${Math.floor(process.uptime()/60)} menit · RSS ${Math.round(process.memoryUsage().rss/1024/1024)} MB`);
   if (name === 'waktu' || name === 'time') return respond(new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(now()));
   if (name === 'ai' || name === 'ask') {
@@ -277,6 +715,38 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   }
   if (name === 'beresi') {
     try { return respond(await sweepReply(env)); } catch (error) { return respond(`Beres-beres gagal: ${error?.message || 'gagal'}`); }
+  }
+  if (name === 'addcode') {
+    try { return respond(await addcodeCommand({ chatId, userId, arg, env })); }
+    catch (error) { return respond(`Addcode gagal: ${String(error?.message || error).slice(0, 220)}`); }
+  }
+  if (name === 'kode' || name === 'voucher') {
+    try { return respond(await kodeAlias({ chatId, userId, arg, env })); }
+    catch (error) { return respond(`Kode gagal: ${String(error?.message || error).slice(0, 220)}`); }
+  }
+  if (name === 'give' || name === 'grant') {
+    try { return respond(await giveCommand({ chatId, userId, arg, env })); }
+    catch (error) { return respond(`Give gagal: ${String(error?.message || error).slice(0, 220)}`); }
+  }
+  if (name === 'batal' || name === 'cancel') {
+    if (!flowGet(chatId)) return respond('Tidak ada alur owner yang sedang berjalan.');
+    flowClear(chatId);
+    return respond('Alur owner dibatalkan. Tidak ada data yang diubah.');
+  }
+  if (name === 'animes') {
+    const rows = await listAnimeCategories({ env, fetchImpl: fetchImpl || globalThis.fetch });
+    return respond(`Kategori anime (nekos.best, ${rows.length} buah):\n${rows.join(', ')}`);
+  }
+  if (name === 'anime' || name === 'fotoanime' || name === 'nekos' || name === 'reqanime') {
+    if (String(env.OWNER_ANIME || '1').trim().toLowerCase() === '0') return respond('Fitur anime sedang dimatikan lewat env OWNER_ANIME=0.');
+    if (String(userId || chatId) !== String(env.OWNER_CHAT_ID || '')) return respond('Fitur anime hanya untuk owner bot ini.');
+    try {
+      const answer = await animeRequest({ chatId, env, fetchImpl, sendMedia, sendMessage, replyTo, name, arg });
+      return respond(answer);
+    } catch (error) {
+      if (error?.animeFailed) return respond(`❌ ${String(error.message).slice(0, 240)}`);
+      return respond(`Foto anime gagal: ${String(error?.message || error).slice(0, 200)}`);
+    }
   }
   if (name === 'play' || name === 'mp3' || name === 'tt') {
     if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
@@ -447,12 +917,24 @@ export async function handleTelegramUpdate(update, { env=process.env, sendMessag
     try { answer=await dispatch(command,{message,chatId,userId:message.from?.id||chatId,env,sendMessage:send,sendMedia,fetchImpl,now,persistMemory:privateOwner,mediaServices}); }
     catch(error) { answer=error?.message||'Perintah gagal dijalankan.'; }
   } else {
-    try { answer=await runTool(text,fetchImpl,now); }
-    catch(error) { answer=error?.message||'Tool gagal dijalankan.'; }
-    if(!answer) {
-      const key=String(chatId), rows=history.get(key)||[];
-      answer=await askAI(selectedAIProvider(),`${SYSTEM_PROMPT}\n\nPesan owner: ${text}`,rows);
-      await remember(key,'user',text,privateOwner); await remember(key,'assistant',answer,privateOwner);
+    // Balasan teks polos diprioritaskan untuk alur owner (/addcode, /give) yang sedang aktif.
+    // Caption dokumen/foto dihitung sebagai balasan juga, supaya alur tidak "hilang"
+    // saat owner membalas pakai pesan berisi lampiran.
+    const wizardText = String(text || message.document?.caption || message.video?.caption || message.photo?.slice?.(-1)?.[0]?.caption || '').trim();
+    const pending = flowGet(chatId);
+    if (pending?.kind === 'addcode') {
+      try { answer = await addcodeFlowStep({ chatId, userId: message.from?.id || chatId, env, text: wizardText }); }
+      catch (error) { flowClear(chatId); answer = `Alur addcode berhenti: ${String(error?.message || error).slice(0, 200)}`; }
+    } else if (pending?.kind === 'give') {
+      answer = await runPendingGive({ chatId, userId: message.from?.id || chatId, env, text: wizardText, fetchImpl, sendMedia, sendMessage: send, replyTo: message.message_id });
+    } else {
+      try { answer=await runTool(text,fetchImpl,now); }
+      catch(error) { answer=error?.message||'Tool gagal dijalankan.'; }
+      if(!answer) {
+        const key=String(chatId), rows=history.get(key)||[];
+        answer=await askAI(selectedAIProvider(),`${SYSTEM_PROMPT}\n\nPesan owner: ${text}`,rows);
+        await remember(key,'user',text,privateOwner); await remember(key,'assistant',answer,privateOwner);
+      }
     }
   }
   answer=String(answer||'Selesai.').slice(0,MAX_REPLY);
