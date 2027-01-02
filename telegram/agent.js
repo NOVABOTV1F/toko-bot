@@ -12,6 +12,14 @@ import {
 } from './store-state.js';
 import { checkAnimeCooldown, fetchAnimeByName, fetchCategoryAnime, listAnimeCategories, markAnimeCooldown } from './anime-owner.js';
 import { deleteDownloadedFile } from '../bot/src/local-downloader.js';
+import { parseQualityHint, formatDuration } from '../bot/src/download-quality.js';
+import { lrcFilename, resolveLyrics, splitTitleArtist, parseManualLyrics, hasTimestamps } from '../bot/src/lyrics.js';
+import { mediaReadiness, formatMediaReadiness } from '../bot/src/media-readiness.js';
+import { queueStatusReport } from '../bot/src/queue-report.js';
+import { hostThrottle } from '../bot/src/download-throttle.js';
+import {
+  cleanupPolicy, deleteAfterSend, diskSnapshot, formatCleanupPlan, formatDiskReport, formatDiskSnapshot, planDownloadCleanup, sweepAfterJob,
+} from '../bot/src/download-cleanup.js';
 import { parseCommand } from './command-text.js';
 
 const MAX_REPLY = 4000;
@@ -23,6 +31,28 @@ const moderationCounts = new Map();
 const mediaCommands = new Set(['play','mp3','tt','hd','hdv','sa','brat','bratpjg','genefoto']);
 const historyCommands = new Set(['riwayat','history','hapus','hapussemua','beresi']);
 const MB = 1024 * 1024;
+const flagOn = value => !/^(0|false|off|none|no)$/i.test(String(value ?? '1').trim());
+/** Jam yang bisa disuntik (fungsi | Date | ISO | kosong) supaya aksi owner bisa dites deterministik. */
+function isoAt(now) {
+  try {
+    if (typeof now === 'function') return new Date(now()).toISOString();
+    if (now instanceof Date) return now.toISOString();
+    if (typeof now === 'string' && now.trim()) return new Date(now).toISOString();
+    if (typeof now === 'number' && Number.isFinite(now)) return new Date(now).toISOString();
+  } catch { /* jatuh ke jam nyata */ }
+  return new Date().toISOString();
+}
+/** Metadata unduhan terakhir per chat: dipakai /lirik supaya tidak perlu probing ulang. */
+const lastMediaMeta = new Map();
+function rememberMediaMeta(chatId, summary) {
+  const seed = [summary?.video, summary?.audio].find(row => row?.ok);
+  if (!seed) return;
+  lastMediaMeta.set(String(chatId), {
+    title: seed.title || '', durationSeconds: seed.durationSeconds || null,
+    resolution: seed.resolution || null, sizeBytes: seed.sizeBytes || null, at: Date.now(),
+  });
+  if (lastMediaMeta.size > 200) lastMediaMeta.delete(lastMediaMeta.keys().next().value);
+}
 const mbOf = bytes => (Number(bytes || 0) / MB).toFixed(1);
 const downloadRoot = (env = process.env) => path.resolve(String(env.DOWNLOAD_ROOT_DIR || 'data/downloads'));
 const dateId = value => { try { return new Intl.DateTimeFormat('id-ID', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Asia/Jakarta' }).format(new Date(value)); } catch { return 'tanggal tidak jelas'; } };
@@ -89,8 +119,9 @@ function mathResult(expression) {
 }
 const menuList = names => [...names].map(name => `/${name}`).join(', ');
 function menuText() {
-  return ['TOKO DIGITAL LINA BOT · menu', '', 'AI owner: /ai (v1 Gemini, v2 Groq, v3 OpenRouter)' , 'Owner: /o, /keys, /usekey-v1-1, /useprovider-v1, /useprovider-auto (v1 Gemini, v2 Groq, v3 OpenRouter)', 'Kemampuan & batas nyata: /capabilities', 'Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch', 'Media: /play (MP4 dulu, lalu MP3, lalu lirik jika tersedia), ' + menuList([...mediaCommands].filter(name => name !== 'play')),
-  'Bersih-bersih: /riwayat (12 unduhan terakhir + file yang masih di server), /hapus <nomor>, /hapussemua ya, /beresi (sapu file sisa tanpa riwayat)',
+  return ['TOKO DIGITAL LINA BOT · menu', '', 'AI owner: /ai (v1 Gemini, v2 Groq, v3 OpenRouter)' , 'Owner: /o, /keys, /usekey-v1-1, /useprovider-v1, /useprovider-auto (v1 Gemini, v2 Groq, v3 OpenRouter)', 'Kemampuan & batas nyata: /capabilities', 'Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch', 'Media: /play (MP4 → MP3 → lirik .lrc otomatis kalau ketemu), ' + menuList([...mediaCommands].filter(name => name !== 'play')),
+  'Download: /play <tautan> [1080p|720p|480p|360p|240p|144p] · /tt <tautan> TikTok/Shorts (MP4 + MP3 + lirik) · /mp3 <tautan> (durasi bebas sampai 80 MB) · /lirik <judul - artis | tautan | lirik yang ditempel> → file .lrc · cek: /cekdownloader (tool, cookies, curl_cffi, jalur aktif) · /antrean (job + batas)',
+  'Bersih-bersih: /riwayat (12 unduhan terakhir + file yang masih di server), /hapus <nomor>, /hapussemua ya, /beresi (sapu file sisa tanpa riwayat), /cekdisk (pemakaian ruang), /bersihin lalu /bersihin ya (hapus yatim + kadaluarsa, aman untuk data/)',
   'Voucher & give: /addcode (alias /kode: list/tambah/hapus/tanya-jawab), /give saldo|kode|tier|anime|info <userId> ...', 'Anime (owner saja): /anime [kategori], /reqanime <nama>, /animes',
   'Batas unduh: MP3 bebas durasi maksimal 80 MB, MP4 ikut batas standar Telegram 50 MB (kualitas diturunkan otomatis agar pasti terkirim); di bot WhatsApp target MP4 longgar sampai 180 MB', 'Utilitas: /ping, /infocuaca, /artikan, /kamus, /math', 'Riset: /search <topik>, /riset-terakhir; /lupamemori menghapus backup teks pribadi.', 'Game: /tebakkata, /asahotak, /tebakibukota, /tebakbendera, /susunkata, /tebakbom, /nyerah, /tictactoe, /ulartangga, /wordle, /truthordare', 'Agent ini hanya membalas chat pribadi OWNER_CHAT_ID.', '', 'Kirim fitur media dengan format /command <teks/tautan>. Untuk /hd, /hdv, /sa balas foto/video.'].join('\n');
 }
@@ -189,6 +220,46 @@ function cleanReason(error) {
     .replace(/\b([A-Z0-9_]*(?:TOKEN|API[_-]?KEY|PASSWORD|SECRET)[A-Z0-9_]*)\s*[:=]\s*[^\s,;]+/gi, '$1=[disamarkan]')
     .replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
 }
+/**
+ * Caption file yang dikirim: judul + durasi + kualitas + ukuran.
+ * Permintaan user: "kelihatan durasinya" + "HD". Aman: tanpa path server, tanpa token.
+ */
+function mediaCaption(file, fallbackTitle) {
+  const size = mbOf(file?.sizeBytes || Buffer.byteLength(file?.buffer || ''));
+  const qualityLine = [formatDuration(file?.durationSeconds), file?.resolution ? String(file.resolution).replace(/x/i, '×') : null]
+    .filter(Boolean).join(' · ');
+  return [
+    file?.title || fallbackTitle,
+    qualityLine,
+    `${size} MB`,
+    file?.sendLimitNotice,
+    file?.qualityNote,
+  ].filter(Boolean).join('\n');
+}
+
+/**
+ * Alasan kegagalan per jalur dengan bahasa yang jujur:
+ * layanan online tidak disalahkan kalau memang tidak dikonfigurasi/tidak dipakai,
+ * dan penyebab lokal (403, cookies, curl_cffi, durasi) dijelaskan apa adanya.
+ */
+function failureReasons(summary, { wantVideo = true } = {}) {
+  const rows = [];
+  const paths = kind => {
+    const raw = summary[kind]?.raw || {};
+    const online = String(raw.primaryError?.message || raw.primaryError || '');
+    const local = String(raw.fallbackError?.message || raw.fallbackError || '');
+    const notConfigured = /NAZE_API_KEY|belum dikonfigurasi|tidak tersedia|not configured/i.test(online);
+    const onlineLabel = notConfigured
+      ? 'Layanan online tidak dipakai (NaZe tidak dikonfigurasi/diopt-out owner)'
+      : `Layanan online: ${cleanReason(online || 'gagal')}`;
+    const localLabel = local ? `downloader lokal: ${cleanReason(local)}` : 'downloader lokal: tidak menghasilkan file';
+    return `${onlineLabel}; ${localLabel}`;
+  };
+  if (wantVideo && summary.video && !summary.video.ok) rows.push(`MP4 - ${paths('video')}`);
+  if (summary.audio && !summary.audio.ok) rows.push(`MP3 - ${paths('audio')}`);
+  return rows;
+}
+
 async function downloadWithFallback(primary, fallback, kind) {
   try { return await primary(); }
   catch (primaryError) {
@@ -562,8 +633,9 @@ async function kodeAlias({ chatId, userId, arg, env }) {
   return `Kode "${parts[0].slice(0, 24)}" tidak ditemukan. Pakai /kode list untuk melihat yang ada, /kode tambah <KODE> <saldo|diskon|tier> <nominal> [kali pakai], atau /kode untuk tanya-jawab.`;
 }
 
-async function runGiveAction(action, { chatId, userId, env, fetchImpl, sendMedia, replyTo }) {
-  const at = new Date().toISOString();
+async function runGiveAction(action, { chatId, userId, env, fetchImpl, sendMedia, replyTo, now = () => new Date() }) {
+  // Jam bisa disuntik supaya tes tidak bergantung tanggal berjalan (bukan menyembunyikan bug).
+  const at = isoAt(now);
   if (action.kind === 'info') {
     const [user, balance, membership, anime] = await Promise.all([
       getStoreUser(action.target, { env }), getStoreBalance(action.target, { env }),
@@ -602,7 +674,7 @@ async function runGiveAction(action, { chatId, userId, env, fetchImpl, sendMedia
   return 'Jenis give tidak dikenal.';
 }
 
-async function giveCommand({ chatId, userId, arg, env }) {
+async function giveCommand({ chatId, userId, arg, env, now }) {
   const parts = String(arg || '').trim().split(/\s+/);
   const kind = (parts[0] || '').toLowerCase();
   if (!kind || kind === 'help') return giveHelp();
@@ -612,20 +684,20 @@ async function giveCommand({ chatId, userId, arg, env }) {
   if (preview.error) return `Give dibatalkan: ${preview.error}`;
   if (kind === 'info') {
     // Baca-saja: tidak mengubah apa pun, jadi tidak perlu konfirmasi "ya".
-    try { return await runGiveAction(preview.action, { chatId, userId, env }); }
+    try { return await runGiveAction(preview.action, { chatId, userId, env, now }); }
     catch (error) { return `Give gagal: ${String(error?.message || error).slice(0, 200)}`; }
   }
   flowSet(chatId, { kind: 'give', step: 'confirm', action: preview.action });
   return `KONFIRMASI GIVE\n  ${preview.label}\n\nBalas "ya" untuk jalankan, atau apa pun untuk batal (kedaluwarsa 10 menit).\nSemua aksi give dicatat ke ledger + auditLog.`;
 }
 
-async function runPendingGive({ chatId, userId, env, text, fetchImpl, sendMedia, sendMessage, replyTo }) {
+async function runPendingGive({ chatId, userId, env, text, fetchImpl, sendMedia, sendMessage, replyTo, now = () => new Date() }) {
   const flow = flowGet(chatId);
   if (!flow || flow.kind !== 'give') return null;
   flowClear(chatId);
   if (!/^(ya|y|ok|setuju|gas)$/i.test(String(text || '').trim())) return 'Give dibatalkan, tidak ada yang berubah.';
   try {
-    return await withResourceJob(() => runGiveAction(flow.action, { chatId, userId, env, fetchImpl, sendMedia, replyTo }), 'give', { owner: true, env, ...mediaQueueOptionsFor(sendMessage, chatId, 'give') });
+    return await withResourceJob(() => runGiveAction(flow.action, { chatId, userId, env, fetchImpl, sendMedia, replyTo, now }), 'give', { owner: true, env, ...mediaQueueOptionsFor(sendMessage, chatId, 'give') });
   } catch (error) {
     return `Give gagal: ${String(error?.message || error).slice(0, 200)}`;
   }
@@ -668,7 +740,7 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   if (/^useprovider-(?:auto|v[1-3]|[1-3])$/.test(name)) { const provider=name.slice('useprovider-'.length); try { const {setDefaultAIProvider}=await import('../bot/src/private-keys.js'); const result=await setDefaultAIProvider(provider); return respond(`Provider default: ${result.label}.`); } catch(error) { return respond(error.message); } }
   if (/^(?:addkey-|newkey-)/.test(name)) return respond('Key tidak boleh dikirim melalui chat. Isi key langsung di linadigital.env atau Environment panel server; tidak pernah ditampilkan kembali.');
   if (name === 'menu' || name === 'help') return respond(menuText());
-  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi). Voucher: /addcode (buat/list/hapus kode saldo-diskon-tier, tersimpan di data/telegram-store.json tanpa restart). Give: /give saldo|kode|tier|anime|info <userId> (owner-only, konfirmasi "ya", tercatat ledger+audit). Anime owner-only: /anime [kategori] (nekos.best, kredit artist), /reqanime <nama> (Jikan), /animes. Batas unduh jalur Telegram: MP3 80 MB (durasi bebas) dengan bitrate disesuaikan agar muat dikirim, MP4 mengikuti batas standar Bot API 50 MB (target aman 47 MB, kualitas diturunkan otomatis); kalau benar-benar tidak muat, hasil dibatalkan/diarsipkan di server dan bisa kamu hapus sendiri. Jalur WhatsApp lebih longgar: MP4 sampai 180 MB dan MP3 80 MB. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
+  if (name === 'capabilities') return respond('KEMAMPUAN AGENT OWNER\nAI chat: /ai. Backend AI: v1 Gemini, v2 Groq, v3 OpenRouter (bukan batas kemampuan). Pencarian: /search, /ytmch (kolase thumbnail + tautan YouTube), /ytmusicsearch. Media: /play, /mp3, /tt, /lirik, /brat, /bratpjg, /hd, /hdv, /sa, /genefoto (bergantung tool, sumber, dan konfigurasi server). Utilitas: /ping, /infocuaca, /artikan, /kamus, /math, game lokal. Riwayat & bersih-bersih: /riwayat, /hapus <nomor>, /hapussemua ya, /beresi (menghapus permanen file hasil unduhan milikmu saja, tidak menyentuh source/config/data sesi), /cekdisk (lihat yang makan ruang), /bersihin lalu /bersihin ya (hapus file yatim + kadaluarsa dari downloader; whitelist hanya folder unduhan/cache media, data/ dan secret tidak pernah disentuh). Voucher: /addcode (buat/list/hapus kode saldo-diskon-tier, tersimpan di data/telegram-store.json tanpa restart). Give: /give saldo|kode|tier|anime|info <userId> (owner-only, konfirmasi "ya", tercatat ledger+audit). Anime owner-only: /anime [kategori] (nekos.best, kredit artist), /reqanime <nama> (Jikan), /animes. Batas unduh jalur Telegram: MP3 80 MB (durasi bebas) dengan bitrate disesuaikan agar muat dikirim, MP4 mengikuti batas standar Bot API 50 MB (target aman 47 MB, kualitas diturunkan otomatis); kalau benar-benar tidak muat, hasil dibatalkan/diarsipkan di server dan bisa kamu hapus sendiri. Kualitas bisa diminta: /play <tautan> 1080p|720p|480p|360p|240p|144p (default 1080p; angka seperti 260p tidak ada, otomatis dipetakan ke 240p); kalau tidak muat dikirim, bot turun sendiri sampai 144p. Durasi + resolusi + ukuran selalu tampil di caption file dan di /riwayat. Lirik: MP4+MP3+lirik .lrc untuk /play dan /tt (LRCLIB, basis data lirik terbuka); /lirik berdiri sendiri, dan lirik yang kamu tempel dibuatkan timestamp ESTIMASI (bukan timestamp resmi, dilabeli di dalam file). Diagnostik: /cekdownloader (versi yt-dlp/ffmpeg/ffprobe, curl_cffi, cookies, NaZe on/off, batas, disk, host yang sedang jeda proteksi) dan /antrean (job aktif + mengantre). Cookies opsional untuk video milikmu/berizin: YT_DLP_COOKIES_FILE=data/cookies.txt (chmod 600); tanpa NaZe cukup biarkan NAZE_API_KEY kosong atau DOWNLOAD_ONLINE=off — semua jalan lewat yt-dlp lokal. Kalau sumber memblokir IP server (HTTP 403), bot berhenti menembak ulang dan memberi tahu perkiraan jedanya; ini bukan bug antrean tapi pembatasan dari sisi sumber. Jalur WhatsApp lebih longgar: MP4 sampai 180 MB dan MP3 80 MB. Owner: pengelolaan key/provider, status, akses media WA, kebijakan AI pelanggan, serta tinjau stok/order/deposit/transfer toko. Code-agent: baca source aman dan usulkan patch satu file; penerapan perlu perintah konfirmasi, backup, tes, rollback jika gagal. Batas: hanya DM owner; tidak ada shell bebas, deploy/push/restart otomatis, atau akses panel provider; aktivasi order bukan pemasangan otomatis. Jangan kirim secret lewat chat.');
   if (name === 'ping') return respond(`ONLINE · Node ${process.version} · uptime ${Math.floor(process.uptime()/60)} menit · RSS ${Math.round(process.memoryUsage().rss/1024/1024)} MB`);
   if (name === 'waktu' || name === 'time') return respond(new Intl.DateTimeFormat('id-ID', { dateStyle: 'full', timeStyle: 'medium', timeZone: 'Asia/Jakarta' }).format(now()));
   if (name === 'ai' || name === 'ask') {
@@ -716,6 +788,25 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
   if (name === 'beresi') {
     try { return respond(await sweepReply(env)); } catch (error) { return respond(`Beres-beres gagal: ${error?.message || 'gagal'}`); }
   }
+  // Bersih-bersih file downloader (whitelist folder; data/ & secret tidak pernah disentuh).
+  if (name === 'bersihin' || name === 'hapusmedia' || name === 'bersihdownload') {
+    const apply = /^(ya|y|hapus|eksekusi)$/i.test(String(arg || '').trim());
+    try {
+      const snapshot = await diskSnapshot(process.cwd());
+      const plan = await planDownloadCleanup({ env, apply, freeBytes: snapshot?.freeBytes });
+      if (!apply && !plan.planned?.length) {
+        return respond(`${formatDiskSnapshot(snapshot)}\n${formatCleanupPlan(plan)}`);
+      }
+      return respond(`${formatDiskSnapshot(snapshot)}\n${formatCleanupPlan(plan, { apply })}`);
+    } catch (error) { return respond(`Bersih-bersih gagal: ${String(error?.message || error).slice(0, 200)}`); }
+  }
+  if (name === 'cekdisk' || name === 'disk' || name === 'ruang') {
+    try {
+      const snapshot = await diskSnapshot(process.cwd());
+      const plan = await planDownloadCleanup({ env, apply: false, freeBytes: snapshot?.freeBytes });
+      return respond(formatDiskReport(plan, snapshot));
+    } catch (error) { return respond(`Cek disk gagal: ${String(error?.message || error).slice(0, 200)}`); }
+  }
   if (name === 'addcode') {
     try { return respond(await addcodeCommand({ chatId, userId, arg, env })); }
     catch (error) { return respond(`Addcode gagal: ${String(error?.message || error).slice(0, 220)}`); }
@@ -725,13 +816,104 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
     catch (error) { return respond(`Kode gagal: ${String(error?.message || error).slice(0, 220)}`); }
   }
   if (name === 'give' || name === 'grant') {
-    try { return respond(await giveCommand({ chatId, userId, arg, env })); }
+    try { return respond(await giveCommand({ chatId, userId, arg, env, now })); }
     catch (error) { return respond(`Give gagal: ${String(error?.message || error).slice(0, 220)}`); }
   }
   if (name === 'batal' || name === 'cancel') {
     if (!flowGet(chatId)) return respond('Tidak ada alur owner yang sedang berjalan.');
     flowClear(chatId);
     return respond('Alur owner dibatalkan. Tidak ada data yang diubah.');
+  }
+  // Diagnostik downloader + antrean (versi Telegram, setara .cekmedia/.antrean WhatsApp).
+  if (name === 'cekdownloader' || name === 'mediacek' || name === 'cekmedia' || name === 'diagmedia' || name === 'unduhcek') {
+    try {
+      const report = await mediaReadiness({ env, channel: 'telegram', throttle: hostThrottle({ env }) });
+      const snapshot = await diskSnapshot(process.cwd());
+      const policy = cleanupPolicy(env);
+      const tips = [
+        '',
+        formatDiskSnapshot(snapshot),
+        `🧹 Simpan ${Math.round(policy.retentionMs / 3600000)} jam · yatim >${Math.round(policy.tempMs / 60000)} menit disapu · hapus setelah kirim: ${policy.deleteAfterSend ? 'ON' : 'off'} · perintah: /cekdisk, /bersihin (dry-run) lalu /bersihin ya`,
+        '🧪 Tes manual di server (paling jujur, bypass bot):',
+        '  yt-dlp --impersonate chrome-131 --no-playlist -f "bv*[height<=720]+ba/b" --merge-output-format mp4 -o "/tmp/uji.%(ext)s" "TAUTAN"',
+        '  (kalau di terminal jalan tapi lewat bot gagal, berarti bot belum pakai cookies/impersonate)',
+        '🍪 403 terus? Export cookies.txt dari video MILIKMU/berizin (ekstensi "Get cookies.txt LOCALLY"), simpan sebagai data/cookies.txt, isi YT_DLP_COOKIES_FILE=data/cookies.txt, chmod 600, restart bot.',
+        '🚫 Tanpa NaZe: biarkan NAZE_API_KEY kosong atau DOWNLOAD_ONLINE=off → semua lewat yt-dlp lokal + cookies.',
+        '🎬 Kualitas: /play <tautan> 720p (hemat) atau 1080p; durasi + resolusi tampil di caption file.',
+        '⏳ Durasi panjang: cek dulu dengan /cekdownloader; bot menolak di awal kalau MP4-nya pasti tidak muat dikirim (pakai /mp3 untuk durasi bebas).',
+      ].join('\n');
+      return respond(`${formatMediaReadiness(report)}\n${tips}`.slice(0, MAX_REPLY));
+    } catch (error) {
+      return respond(`Diagnostik downloader gagal: ${String(error?.message || error).slice(0, 200)}`);
+    }
+  }
+  if (name === 'antrean' || name === 'antrian' || name === 'queue') {
+    try {
+      const report = await queueStatusReport({ env, channel: 'telegram' });
+      const cooldowns = hostThrottle({ env }).active();
+      const cool = cooldowns.length ? `\n🚦 Jeda proteksi: ${cooldowns.map(row => `${row.host} ±${Math.ceil(row.remainingMs / 60000)} menit (${row.kind})`).join(', ')}` : '';
+      return respond(`${report}${cool}`.slice(0, MAX_REPLY));
+    } catch (error) {
+      return respond(`Laporan antrean gagal: ${String(error?.message || error).slice(0, 200)}`);
+    }
+  }
+  // Lirik berdiri sendiri: judul-artis, tautan, atau lirik yang ditempel user (sinkronisasi estimasi).
+  if (name === 'lirik' || name === 'lrc' || name === 'lyric' || name === 'lyrics') {
+    const remembered = lastMediaMeta.get(String(chatId)) || {};
+    const netFetch = fetchImpl || globalThis.fetch;
+    if (!arg) {
+      return respond([
+        'Format /lirik:',
+        '• /lirik <judul> - <artis>          (cari di LRCLIB, basis data lirik terbuka)',
+        '• /lirik <tautan YouTube/TikTok>    (judul diambil dari sumbernya)',
+        '• /lirik lalu tempel lirik lengkap   (dibuatkan .lrc, timestamp ESTIMASI dari durasi)',
+        remembered.title ? `\nUnduhan terakhir di chat ini: "${String(remembered.title).slice(0, 80)}"${remembered.durationSeconds ? ` · ${formatDuration(remembered.durationSeconds)}` : ''} — tinggal kirim /lirik untuk pakai itu.` : '',
+        'Catatan: lirik dipakai wajar untuk konten milikmu/berizin; bot tidak scraping massal situs lirik.',
+      ].filter(Boolean).join('\n'));
+    }
+    const lines = String(arg).split('\n').filter(line => line.trim()).length;
+    const isUrl = /^(https?:\/\/)?(www\.)?(youtube\.com|youtu\.be|tiktok\.com|vm\.tiktok|vt\.tiktok|twitter\.com|x\.com)\//i.test(arg.trim());
+    try {
+      let payload;
+      if (isUrl) {
+        let checked;
+        try { checked = validSource(arg.trim()); } catch (error) { return respond(error?.message || 'Tautan sumber tidak didukung.'); }
+        const music = await import('../bot/src/music.js');
+        const meta = await music.getSourceMetadata(checked, { fetchImpl: netFetch }) || {};
+        payload = await resolveLyrics({
+          title: meta.title || remembered.title || '', artist: meta.artist || '',
+          durationSeconds: remembered.durationSeconds || null, fetchImpl: netFetch, env,
+        });
+      } else if (lines >= 4 || hasTimestamps(arg)) {
+        const manual = parseManualLyrics(arg);
+        payload = await resolveLyrics({
+          title: manual.title || remembered.title || '', artist: manual.artist || remembered.artist || '',
+          durationSeconds: manual.durationSeconds || remembered.durationSeconds || null,
+          plainText: arg, fetchImpl: netFetch, env,
+        });
+      } else {
+        const parsed = splitTitleArtist(arg);
+        payload = await resolveLyrics({ title: parsed.title, artist: parsed.artist, durationSeconds: remembered.durationSeconds || null, fetchImpl: netFetch, env });
+        if (!payload?.lrc && parsed.artist) {
+          // Kadang orang menulis "Judul - Artis", kebalikan dari konvensi. Coba tukar sekali.
+          const swapped = await resolveLyrics({ title: parsed.artist, artist: parsed.title, durationSeconds: remembered.durationSeconds || null, fetchImpl: netFetch, env });
+          if (swapped?.lrc) payload = swapped;
+        }
+      }
+      if (!payload?.lrc) {
+        return respond(`Lirik tidak ditemukan: ${payload?.reason || 'tidak ada hasil dari LRCLIB'}.\nCoba: /lirik <judul> - <artis>, atau tempel lirikmu (4 baris atau lebih) lalu bot buatkan file .lrc dengan timestamp estimasi.`);
+      }
+      const filename = lrcFilename(payload.title || remembered.title || 'lirik');
+      const caption = [
+        `Lirik · ${payload.artist ? `${String(payload.artist).slice(0, 80)} - ` : ''}${String(payload.title || '').slice(0, 80)}`.trim(),
+        payload.kind === 'estimated' ? '⏱️ Timestamp ESTIMASI (bagi rata dari durasi), bukan timestamp resmi.' : '⏱️ Timestamp sinkron dari LRCLIB.',
+        'Sumber terbuka: LRCLIB · pakai wajar untuk konten milikmu/berizin.',
+      ].join('\n');
+      await sendFile(sendMedia, chatId, 'sendDocument', Buffer.from(payload.lrc, 'utf8'), filename, 'text/plain', caption, replyTo);
+      return respond(`Lirik terkirim: ${filename} (${payload.kind === 'estimated' ? 'sinkronisasi estimasi' : 'sinkron resmi'}, ${Buffer.byteLength(payload.lrc, 'utf8')} byte).`);
+    } catch (error) {
+      return respond(`Lirik gagal: ${downloadErrorReason(error).slice(0, 240)}`);
+    }
   }
   if (name === 'animes') {
     const rows = await listAnimeCategories({ env, fetchImpl: fetchImpl || globalThis.fetch });
@@ -749,42 +931,53 @@ async function dispatch(command, { message, chatId, userId, env, sendMessage, se
     }
   }
   if (name === 'play' || name === 'mp3' || name === 'tt') {
-    if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>.`);
-    try { validSource(arg); } catch (error) { return respond(error?.message || 'Tautan sumber tidak didukung.'); }
+    if (!arg) return respond(`Format: /${name} <tautan YouTube/TikTok/X>${name === 'tt' ? ' (TikTok/Shorts: kirim MP4 + MP3 + lirik)' : ''}.\nButuh kualitas tertentu? Tulis di belakang tautan: /${name} <tautan> 1080p 720p 480p 360p 240p 144p (default 1080p, otomatis turun sampai 144p kalau tidak muat dikirim bot; "260p" tidak ada, yang ada 240p).`);
+    const quality = parseQualityHint(arg);
+    try { validSource(quality.source); } catch (error) { return respond(error?.message || 'Tautan sumber tidak didukung.'); }
     const isOwnerRequest = String(userId || chatId) === String(env.OWNER_CHAT_ID || '');
-    const wantVideo = name === 'play';
-    const wantLyrics = name === 'play';
+    // /tt = TikTok/Shorts: kirim MP4 + MP3 juga (sebelumnya video selalu dilewati -> selalu "gagal").
+    const wantVideo = name === 'play' || name === 'tt';
+    // Lirik ikut default: MP4 + MP3 + .lrc (kalau ketemu), sesuai permintaan "3 file sekali jalan".
+    const wantLyrics = name !== 'mp3' || flagOn(env.LYRICS_ON_MP3);
     const queueMeta = downloadQueueOptions({ label: name, owner: isOwnerRequest, notify: text => sendMessage(chatId, text, { replyTo }) });
     // Jalur Telegram: ikut batas standar Bot API (video <=50 MB, auto-optimize <=47 MB).
     const limits = channelLimits('telegram');
     try {
       return await withResourceJob(async () => {
-        await sendMessage(chatId, '──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Urutan kirim: MP4 → MP3 → lirik. Tanpa klaim palsu dan tanpa progress bohong.', { replyTo });
+        await sendMessage(chatId, `──────── DOWNLOADER · TOKO DIGITAL LINA ────────\nStatus: permintaan diterima; sedang memeriksa sumber dan menyiapkan unduhan. Urutan kirim: ${wantVideo ? 'MP4 → ' : ''}MP3${wantLyrics ? ' → lirik (.lrc)' : ''}. Tanpa klaim palsu dan tanpa progress bohong.${quality.hint ? `\nKualitas diminta: ${quality.hint}${quality.snappedFrom ? ` (tinggi ${quality.snappedFrom}p tidak ada, dipakai ${quality.requestedHeight}p)` : ''} — otomatis turun ke 240p/144p kalau tidak muat dikirim.` : ''}`, { replyTo });
         const mod = mediaServices || await getExternalModules();
         const music = await import('../bot/src/music.js');
-        const services = { ...mod, getTimedLyrics: (url, opts) => music.getTimedLyrics(url, opts), fetchImpl };
+        const services = { ...mod, getTimedLyrics: (url, opts) => music.getTimedLyrics(url, { ...opts, fetchImpl: opts?.fetchImpl || fetchImpl }), fetchImpl,
+          // Hemat disk: salinan server dihapus setelah terkirim + sapuan yatim/kadaluarsa setelah job.
+          afterSendCleanup: file => deleteAfterSend(file, { env }),
+          sweepAfterJob: () => sweepAfterJob({ env }) };
         const summary = await runDownloadFlow({
-          source: arg,
+          source: quality.source,
           video: wantVideo,
           audio: true,
           lyrics: wantLyrics,
           channel: 'telegram',
           services,
           limits,
+          env,
           owner: isOwnerRequest,
+          requestedHeight: quality.requestedHeight,
           notify: text => sendMessage(chatId, text, { replyTo }),
           notifyOwner: isOwnerRequest ? null : (text => sendMessage(String(env.OWNER_CHAT_ID), text).catch(() => {})),
-          sendVideo: file => sendFile(sendMedia, chatId, 'sendVideo', file.buffer, 'video.mp4', file.mime || 'video/mp4', `${file.title || 'Video'}\n${file.sendLimitNotice || ''}`.slice(0, 900), replyTo),
-          sendAudio: file => sendFile(sendMedia, chatId, 'sendAudio', file.buffer, 'audio.mp3', file.mime || 'audio/mpeg', `${file.title || 'Audio'}\n${file.sendLimitNotice || ''}`.slice(0, 900), replyTo),
-          sendLyrics: timed => sendFile(sendMedia, chatId, 'sendDocument', Buffer.from(timed.lrc, 'utf8'), `${timed.title || 'lirik'}.lrc`, 'text/plain', 'Lirik bertimestamp (.lrc).', replyTo),
+          sendVideo: file => sendFile(sendMedia, chatId, 'sendVideo', file.buffer, 'video.mp4', file.mime || 'video/mp4', mediaCaption(file, 'Video'), replyTo),
+          sendAudio: file => sendFile(sendMedia, chatId, 'sendAudio', file.buffer, 'audio.mp3', file.mime || 'audio/mpeg', mediaCaption(file, 'Audio'), replyTo),
+          sendLyrics: timed => sendFile(sendMedia, chatId, 'sendDocument', Buffer.from(timed.lrc, 'utf8'), lrcFilename(timed.title || 'lirik'), 'text/plain',
+            `Lirik ${timed.estimated ? '(sinkronisasi ESTIMASI, bukan timestamp resmi)' : 'bertimestamp'} (.lrc).${timed.artist ? `\n${String(timed.artist).slice(0, 80)} - ${String(timed.title || '').slice(0, 80)}` : ''}\nSumber terbuka: LRCLIB · pakai wajar untuk konten milikmu.`, replyTo),
         });
-        await rememberDownloads(chatId, arg, summary, env);
+        rememberMediaMeta(chatId, summary);
+        await rememberDownloads(chatId, quality.source, summary, env);
         const ok = [summary.video?.ok && 'MP4', summary.audio?.ok && 'MP3', summary.lyrics?.ok && 'lirik'].filter(Boolean);
-        const reasons = [];
-        if (wantVideo && summary.video && !summary.video.ok) reasons.push(`MP4 - Layanan online: ${cleanReason(summary.video.raw?.primaryError)}; downloader lokal: ${cleanReason(summary.video.raw?.fallbackError)}`);
-        if (summary.audio && !summary.audio.ok) reasons.push(`MP3 - Layanan online: ${cleanReason(summary.audio.raw?.primaryError)}; downloader lokal: ${cleanReason(summary.audio.raw?.fallbackError)}`);
-        if (ok.length) return `Selesai, media terkirim: ${ok.join(', ')}.${reasons.length ? `
-Masih gagal: ${reasons.join(' | ')}` : ''}`;
+        const reasons = failureReasons(summary, { wantVideo });
+        const details = [summary.video?.ok ? summary.video.meta : null, summary.audio?.ok ? summary.audio.meta : null].filter(Boolean);
+        const freedNote = summary.freedBytes ? `\n🧹 Ruang dibebaskan ${mbOf(summary.freedBytes)} MB (salinan server dihapus setelah terkirim). Cek: /cekdisk · sapu yatim: /bersihin` : '';
+        if (ok.length) return `Selesai, media terkirim: ${ok.join(', ')}.${details.length ? `
+${details.join('\n')}` : ''}${reasons.length ? `
+Masih gagal: ${reasons.join(' | ')}` : ''}${freedNote}`;
         return `Tidak ada file yang berhasil dikirim (tanpa klaim palsu).
 ${reasons.join('\n')}`;
       }, 'telegram-download', { ...queueMeta, onQueued: queueMeta.onQueued });
@@ -926,7 +1119,7 @@ export async function handleTelegramUpdate(update, { env=process.env, sendMessag
       try { answer = await addcodeFlowStep({ chatId, userId: message.from?.id || chatId, env, text: wizardText }); }
       catch (error) { flowClear(chatId); answer = `Alur addcode berhenti: ${String(error?.message || error).slice(0, 200)}`; }
     } else if (pending?.kind === 'give') {
-      answer = await runPendingGive({ chatId, userId: message.from?.id || chatId, env, text: wizardText, fetchImpl, sendMedia, sendMessage: send, replyTo: message.message_id });
+      answer = await runPendingGive({ chatId, userId: message.from?.id || chatId, env, text: wizardText, fetchImpl, sendMedia, sendMessage: send, replyTo: message.message_id, now });
     } else {
       try { answer=await runTool(text,fetchImpl,now); }
       catch(error) { answer=error?.message||'Tool gagal dijalankan.'; }

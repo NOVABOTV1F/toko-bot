@@ -1,5 +1,6 @@
 import '../scripts/load-env.js';
 import { startPrivateTelegramPolling } from './private-agent.js';
+import { sweepAfterJob } from '../bot/src/download-cleanup.js';
 
 const token = String(process.env.TELEGRAM_OWNER_BOT_TOKEN || '').trim();
 const ownerChat = String(process.env.OWNER_CHAT_ID || '').trim();
@@ -33,6 +34,23 @@ process.on('unhandledRejection', (reason) => {
     .slice(0, 300);
   console.error(`[telegram] rejection tak tertangkap (proses tetap hidup): ${text}`);
 });
+
+// Penjaga ruang disk: sapu file yatim/kadaluarsa dari downloader (whitelist folder saja).
+const janitorEnabled = !/^(0|false|off)$/i.test(String(process.env.TELEGRAM_JANITOR || ''));
+const janitorHours = Math.max(1, Number(process.env.TELEGRAM_JANITOR_INTERVAL_HOURS) || 6);
+async function janitor() {
+  try {
+    const result = await sweepAfterJob({ env: process.env });
+    if (result?.skipped) return;
+    if (result?.deletedFiles) console.log(`[telegram] sapuan media: ${result.deletedFiles} file, ${Math.round((result.deleted || 0) / 1048576)} MB dibebaskan`);
+  } catch (error) {
+    console.warn(`[telegram] sapuan media gagal: ${String(error?.message || error).replace(/https?:\/\/\S+/gi, '[tautan]').slice(0, 160)}`);
+  }
+}
+if (janitorEnabled) {
+  setTimeout(janitor, 60 * 1000)?.unref?.();
+  setInterval(janitor, janitorHours * 60 * 60 * 1000).unref();
+}
 
 startPrivateTelegramPolling().then(() => {
   console.error('[telegram] loop polling selesai tak terduga; proses keluar (code 1) supaya start-all memulai ulang service ini saja.');

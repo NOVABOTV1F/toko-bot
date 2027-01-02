@@ -11,22 +11,20 @@ export async function getSourceMetadata(sourceUrl,{fetchImpl=fetch}={}){
   if(!endpoint)return{title:'',artist:''};
   try{const response=await fetchImpl(endpoint,{signal:AbortSignal.timeout(timeout),redirect:'error'});if(!response.ok)return{title:'',artist:''};const data=await response.json();return{title:cleanTitle(data.title),artist:String(data.author_name||'').trim(),platform:source.hostname.includes('tiktok')?'TikTok':'YouTube'};}catch{return{title:'',artist:'',platform:source.hostname.includes('tiktok')?'TikTok':'YouTube'};}
 }
-export async function getTimedLyrics(sourceUrl,{fetchImpl=fetch}={}){
-  const metadata=await getSourceMetadata(sourceUrl,{fetchImpl});
-  if(!metadata.title)return{...metadata,lrc:null};
-  try{
-    const url=new URL('https://lrclib.net/api/search');
-    url.searchParams.set('track_name',metadata.title.slice(0,180));
-    if(metadata.artist)url.searchParams.set('artist_name',metadata.artist.slice(0,120));
-    const response=await fetchImpl(url,{headers:{'user-agent':'NilaStoreBot/1.0 (timed lyrics lookup)'},signal:AbortSignal.timeout(timeout),redirect:'error'});
-    if(!response.ok)return{...metadata,lrc:null};
-    const raw=await response.text();if(raw.length>1024*1024)return{...metadata,lrc:null};
-    const rows=JSON.parse(raw);
-    const match=(Array.isArray(rows)?rows:[]).find(item=>typeof item?.syncedLyrics==='string'&&/\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/.test(item.syncedLyrics));
-    return{...metadata,title:match?.trackName||metadata.title,artist:match?.artistName||metadata.artist,lrc:match?.syncedLyrics?.slice(0,100000)||null};
-  }catch{return{...metadata,lrc:null};}
+export async function getTimedLyrics(sourceUrl,{fetchImpl=fetch,title='',artist='',durationSeconds=null,plainText='',env=process.env,allowEstimated=true}={}){
+  // Metadata dari hasil unduhan lebih akurat daripada oEmbed (yang bisa gagal di IP datacenter),
+  // jadi dipakai dulu; oEmbed cuma cadangan.
+  const metadata = { title: String(title||'').trim(), artist: String(artist||'').trim() };
+  if(!metadata.title){
+    const fallback = await getSourceMetadata(sourceUrl,{fetchImpl});
+    metadata.title = fallback.title; metadata.artist = metadata.artist || fallback.artist;
+  }
+  const lyrics = await import('./lyrics.js');
+  const result = await lyrics.resolveLyrics({
+    title: metadata.title, artist: metadata.artist,
+    durationSeconds: Number.isFinite(Number(durationSeconds)) && Number(durationSeconds) > 0 ? Number(durationSeconds) : null,
+    plainText, fetchImpl, env, allowEstimated,
+  });
+  return { ...metadata, ...result, lrc: result.lrc || null, platform: /tiktok/i.test(String(sourceUrl||'')) ? 'TikTok' : 'YouTube' };
 }
-export function lrcFilename(title='lyrics'){
-  const safe=String(title).normalize('NFKD').replace(/[^\p{L}\p{N}_ -]/gu,'').trim().replace(/\s+/g,'-').slice(0,60)||'lyrics';
-  return `${safe}.lrc`;
-}
+export { lrcFilename } from './lyrics.js';

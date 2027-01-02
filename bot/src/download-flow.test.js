@@ -190,3 +190,42 @@ test('batas kirim platform tetap diberitahu walau mode senyap', async () => {
   assert.match(text, /melewati batas kirim 50 MB/);
   assert.match(text, /\.mp3/);
 });
+
+test('setelah terkirim: salinan server dihapus + ruang dilaporkan (hemat disk)', async () => {
+  const MB = 1024 * 1024;
+  const h = harness({
+    video: () => ({ buffer: Buffer.alloc(1024), sizeBytes: 3 * MB, mime: 'video/mp4', archivedPath: 'data/downloads/outbox/v.mp4', archivedSizeBytes: 9 * MB }),
+    audio: () => ({ buffer: Buffer.alloc(1024), sizeBytes: 1 * MB, archivedPath: 'data/downloads/outbox/a.mp3', archivedSizeBytes: 5 * MB }),
+  });
+  const wiped = [];
+  h.options.services.afterSendCleanup = file => { wiped.push(file.archivedPath); return Promise.resolve({ removed: true, freedBytes: 4 * MB }); };
+  const summary = await runDownloadFlow({ ...h.options, video: true, audio: true, lyrics: false, progress: true });
+  assert.deepEqual(wiped, ['data/downloads/outbox/v.mp4', 'data/downloads/outbox/a.mp3']);
+  assert.equal(summary.freedBytes, 8 * MB);
+  const text = h.messages.join('\n');
+  assert.match(text, /dihapus otomatis \(hemat 4\.0 MB\)/);
+  assert.match(text, /🧹 8\.0 MB dibersihkan dari server/);
+});
+
+test('arsip tidak dihapus kalau pengiriman gagal (barang belum sampai ke user)', async () => {
+  const MB = 1024 * 1024;
+  const h = harness({ audio: () => ({ buffer: null, outboxPath: 'data/downloads/outbox/arsip.mp3', archivedPath: 'data/downloads/outbox/arsip.mp3', sizeBytes: 60 * MB }) });
+  let called = 0;
+  h.options.services.afterSendCleanup = () => { called += 1; return Promise.resolve({ removed: true, freedBytes: MB }); };
+  const summary = await runDownloadFlow({ ...h.options, channel: 'telegram', video: false, audio: true, lyrics: false });
+  assert.equal(summary.audio.blocked, 'send_limit');
+  assert.equal(called, 0, 'file yang tidak terkirim harus tetap ada untuk /bersihin');
+  assert.match(h.messages.join('\n'), /\/bersihin/);
+});
+
+test('sapuan otomatis dipanggil setelah job selesai (dan tidak bikin unduhan gagal)', async () => {
+  const h = harness();
+  let sweeps = 0;
+  h.options.services.sweepAfterJob = () => { sweeps += 1; return Promise.resolve({ deleted: 2 }); };
+  await runDownloadFlow({ ...h.options, video: true, audio: true, lyrics: false, progress: true });
+  assert.equal(sweeps, 1);
+  const h2 = harness();
+  h2.options.services.sweepAfterJob = () => { throw new Error('disk sibuk'); };
+  const summary = await runDownloadFlow({ ...h2.options, video: true, audio: false, lyrics: false });
+  assert.equal(summary.video.ok, true, 'gagal sapuan tidak boleh menggagalkan unduhan');
+});

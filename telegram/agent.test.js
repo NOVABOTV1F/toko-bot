@@ -389,6 +389,9 @@ test('batch 2: /addcode tanya-jawab (interaktif) sampai kode tersimpan, batal di
 test('batch 2: /give owner-only, konfirmasi "ya", target tak dikenal ditolak, tier ditumpuk', async () => {
   resetOwnerFlows();
   const f = await adminFixture(3003);
+  // Jam disuntik supaya tanggal kedaluwarsa bisa dipastikan (bukan hardcode tanggal "hari ini").
+  // Tanpa ini tes jadi flaky: grant 30 hari + tumpuk 10 hari bergeser tiap kali tanggal server berubah.
+  f.opts.now = () => new Date('2027-01-01T09:00:00.000Z');
   const chatId = Number(f.env.OWNER_CHAT_ID);
   const help = await ownerUpdate(makeUpdate('/give', { chatId }), f.opts);
   assert.match(help.answer, /GIVE · owner memberikan manual/);
